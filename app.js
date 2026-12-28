@@ -1,0 +1,721 @@
+(() => {
+  "use strict";
+
+  const GIST_ID = "5e0130a19db7749029ab19585d4684cd";
+  const GIST_OWNER = "rowb1";
+  const FEED_FILE = "crossing_feed.json";
+  const API_URL = `https://api.github.com/gists/${GIST_ID}`;
+  const RAW_URL = `https://gist.githubusercontent.com/${GIST_OWNER}/${GIST_ID}/raw/${FEED_FILE}`;
+  const TZ = "Australia/Melbourne";
+  const REFRESH_MS = 60_000;
+  const STALE_S = 900;
+
+  const fmtTime = new Intl.DateTimeFormat("en-AU", {
+    timeZone: TZ,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  const fmtHm = new Intl.DateTimeFormat("en-AU", {
+    timeZone: TZ,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const fmtDateTime = new Intl.DateTimeFormat("en-AU", {
+    timeZone: TZ,
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+
+  const state = {
+    data: null,
+    etag: null,
+    useRawFallback: false,
+    selectedWeekKey: null,
+    lastFetchMs: 0,
+    charts: {},
+    inFlight: false,
+  };
+
+  function el(tag, attrs = {}, children = []) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === null || v === undefined) continue;
+      if (k === "class") node.className = v;
+      else if (k === "text") node.textContent = String(v);
+      else node.setAttribute(k, String(v));
+    }
+    for (const child of children) {
+      if (child === null || child === undefined) continue;
+      node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+    }
+    return node;
+  }
+
+  function clear(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function fmtDurShort(totalS) {
+    const s = Math.max(0, Math.floor(totalS));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    if (m < 60) return `${m}m ${String(rem).padStart(2, "0")}s`;
+    const h = Math.floor(m / 60);
+    const mm = m % 60;
+    return `${h}h ${mm}m`;
+  }
+
+  function fmtMmSs(totalS) {
+    const s = Math.max(0, Math.floor(totalS));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}:${String(rem).padStart(2, "0")}`;
+  }
+
+  function fmtMinText(val) {
+    const n = Number(val || 0);
+    if (n >= 60) {
+      const h = Math.floor(n / 60);
+      const m = Math.round(n % 60);
+      return { main: `${n.toFixed(1)} min`, sub: `(${h}h ${m}m)` };
+    }
+    return { main: `${n.toFixed(1)} min`, sub: "" };
+  }
+
+  function isLightScheme() {
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches;
+  }
+
+  function chartThemeColors() {
+    const light = isLightScheme();
+    return {
+      text: light ? "#334155" : "#aeb9c7",
+      grid: light ? "rgba(24,32,44,0.10)" : "rgba(237,242,247,0.10)",
+      mode: light ? "light" : "dark",
+    };
+  }
+
+  async function fetchFeed(force = false) {
+    if (state.inFlight) return;
+    state.inFlight = true;
+    const errBanner = document.getElementById("error-banner");
+
+    try {
+      let json = null;
+      if (!state.useRawFallback) {
+        const headers = { Accept: "application/vnd.github+json" };
+        if (state.etag && !force) headers["If-None-Match"] = state.etag;
+        const resp = await fetch(API_URL, { headers, cache: "no-store" });
+        const rem = Number(resp.headers.get("X-RateLimit-Remaining") || "60");
+        if (Number.isFinite(rem) && rem <= 8) {
+          state.useRawFallback = true;
+        }
+        if (resp.status === 304 && state.data) {
+          state.lastFetchMs = Date.now();
+          errBanner.hidden = true;
+          updateHeaderClock();
+          return;
+        }
+        if (resp.status === 403 || resp.status === 429) {
+          state.useRawFallback = true;
+        } else if (resp.ok) {
+          const etag = resp.headers.get("ETag");
+          if (etag) state.etag = etag;
+          const gist = await resp.json();
+          const fileObj = gist && gist.files && gist.files[FEED_FILE];
+          if (!fileObj || !fileObj.content) {
+            throw new Error("Feed file missing in Gist");
+          }
+          json = JSON.parse(fileObj.content);
+        } else {
+          throw new Error(`GitHub API HTTP ${resp.status}`);
+        }
+      }
+
+      if (!json) {
+        const sep = RAW_URL.includes("?") ? "&" : "?";
+        const resp = await fetch(`${RAW_URL}${sep}t=${Date.now()}`, { cache: "no-store" });
+        if (!resp.ok) throw new Error(`Raw feed HTTP ${resp.status}`);
+        json = await resp.json();
+      }
+
+      if (!json || json.schema_version !== 1) {
+        throw new Error("Feed is still initializing — please try again shortly.");
+      }
+
+      state.data = json;
+      state.lastFetchMs = Date.now();
+      if (!state.selectedWeekKey || !json.weeks.some((w) => w.week_key === state.selectedWeekKey)) {
+        state.selectedWeekKey = json.current_week_key || (json.weeks[0] && json.weeks[0].week_key);
+      }
+
+      errBanner.hidden = true;
+      renderAll();
+    } catch (err) {
+      errBanner.textContent = `Could not refresh crossing feed: ${err.message || err}`;
+      errBanner.hidden = false;
+      const pill = document.getElementById("status-pill");
+      if (!state.data) {
+        pill.className = "pill pill-stale";
+        pill.textContent = "Offline";
+      }
+    } finally {
+      state.inFlight = false;
+    }
+  }
+
+  function updateHeaderClock() {
+    const d = state.data;
+    if (!d) return;
+    const nowS = Math.floor(Date.now() / 1000);
+    const ageS = Math.max(0, nowS - Number(d.generated_ts || nowS));
+    const updatedLabel = document.getElementById("updated-label");
+    const genStr = fmtTime.format(new Date(d.generated_ts * 1000));
+    updatedLabel.textContent = `Updated ${genStr} (${fmtDurShort(ageS)} ago)`;
+
+    const staleBanner = document.getElementById("stale-banner");
+    const isStale = ageS > STALE_S || Boolean(d.gate && d.gate.stale);
+    staleBanner.hidden = !isStale;
+
+    const pill = document.getElementById("status-pill");
+    if (isStale) {
+      pill.className = "pill pill-stale";
+      pill.textContent = "Stale feed";
+    } else if (d.gate && d.gate.state === "closed") {
+      pill.className = "pill pill-closed";
+      pill.textContent = "Gate closed";
+    } else {
+      pill.className = "pill pill-live";
+      pill.textContent = "Live";
+    }
+
+    // Live ticking gate duration counter
+    const durLabel = document.getElementById("gate-duration-label");
+    const durVal = document.getElementById("gate-duration-value");
+    if (d.gate && d.gate.since_ts) {
+      const elapsed = Math.max(0, nowS - Number(d.gate.since_ts));
+      if (d.gate.state === "closed") {
+        durLabel.textContent = "Down for (m:ss)";
+        durVal.textContent = fmtMmSs(elapsed);
+      } else {
+        durLabel.textContent = "Open for";
+        durVal.textContent = fmtDurShort(elapsed);
+      }
+    } else {
+      durVal.textContent = "—";
+    }
+  }
+
+  function renderGateHero(d) {
+    const g = d.gate || {};
+    const isOpen = g.state !== "closed";
+    const color = isOpen ? "#4caf50" : "#e53935";
+    const arm = document.getElementById("gate-arm");
+    const lamp = document.getElementById("gate-lamp");
+    const label = document.getElementById("gate-label");
+    const sublabel = document.getElementById("gate-sublabel");
+
+    arm.classList.toggle("is-closed", !isOpen);
+    lamp.setAttribute("fill", color);
+    label.setAttribute("fill", color);
+    label.textContent = g.state === "unknown" ? "UNKNOWN" : (isOpen ? "OPEN" : "CLOSED");
+    sublabel.textContent = isOpen ? "ARM RAISED 90°" : "ARM ACROSS ROAD";
+
+    const downToday = fmtMinText(d.today && d.today.daily_24h);
+    document.getElementById("gate-down-today").textContent = downToday.main;
+    document.getElementById("gate-last-packet").textContent = g.last_packet_ts
+      ? fmtTime.format(new Date(g.last_packet_ts * 1000))
+      : "—";
+  }
+
+  function renderKpis(d) {
+    const e = d.efficiency_today || {};
+    const td = d.today || {};
+    document.getElementById("today-date-label").textContent = `${td.day || ""} ${td.label || ""}`.trim();
+    document.getElementById("kpi-closures").textContent = String(e.closures_today ?? 0);
+
+    const bt = e.by_type || {};
+    const btParts = [];
+    if (bt.inbound) btParts.push(`${bt.inbound} in`);
+    if (bt.outbound) btParts.push(`${bt.outbound} out`);
+    if (bt.multi_train) btParts.push(`${bt.multi_train} multi`);
+    document.getElementById("kpi-by-type").textContent = btParts.length ? btParts.join(" · ") : "No train cycles yet";
+
+    document.getElementById("kpi-down-total").textContent = fmtMinText(td.daily_24h).main;
+
+    if (td.max_s > 0) {
+      document.getElementById("kpi-longest").textContent = td.max_mmss || fmtMmSs(td.max_s);
+      document.getElementById("kpi-longest-sub").textContent = [td.max_down ? `down ${td.max_down}` : "", td.max_trains || ""]
+        .filter(Boolean)
+        .join(" · ");
+    } else {
+      document.getElementById("kpi-longest").textContent = "0.0 min";
+      document.getElementById("kpi-longest-sub").textContent = "No closures today";
+    }
+
+    document.getElementById("kpi-avg-closure").textContent = `${Number(e.avg_closure_s || 0).toFixed(1)} s`;
+    document.getElementById("kpi-avg-dwell").textContent = `avg dwell overlap ${Number(e.avg_dwell_overlap_s || 0).toFixed(1)} s`;
+    document.getElementById("kpi-efficiency").textContent = `${Number(e.efficiency_pct || 0).toFixed(1)}%`;
+    document.getElementById("kpi-excess").textContent = `${Number(e.avg_excess_down_s || 0).toFixed(1)} s`;
+
+    const pre = Number(e.nominal_pre_warn_s ?? 25);
+    const post = Number(e.nominal_post_clear_s ?? 5);
+    document.getElementById("benchmark-note").textContent =
+      `Nominal safe minimum = road-crossing occupancy + ${pre} s pre-warning + ${post} s post-clearance lift.`;
+  }
+
+  function renderWeekSelector(d) {
+    const sel = document.getElementById("week-select");
+    clear(sel);
+    for (const w of d.weeks || []) {
+      const opt = el("option", {
+        value: w.week_key,
+        text: w.is_current_week ? `Current Week — ${w.week_label}` : w.week_label,
+      });
+      if (w.week_key === state.selectedWeekKey) opt.selected = true;
+      sel.appendChild(opt);
+    }
+  }
+
+  function renderTotalsTable(d, week) {
+    const td = d.today || {};
+    const wt = (week && week.week_totals) || {};
+    const wkKey = (week && week.week_key) || "";
+    const genStr = fmtTime.format(new Date(d.generated_ts * 1000));
+
+    document.getElementById("totals-meta").textContent = `${week.week_label} · updated ${genStr}`;
+    document.getElementById("week-col-header").textContent = `Week Total (${wkKey})`;
+
+    const table = document.querySelector(".totals-table");
+    table.style.setProperty("--label-3", `"Week Total (${wkKey})"`);
+
+    const rows = [
+      ["Morning Peak", "7am–9am", "#ffb300", td.am_peak_7_9, wt.am_peak_7_9],
+      ["Evening Peak", "5pm–7pm", "#00897b", td.pm_peak_17_19, wt.pm_peak_17_19],
+      ["Daily (24h)", "12am–12am", "#e53935", td.daily_24h, wt.daily_24h],
+      ["Daytime", "6am–6pm", "#fb8c00", td.day_6_18, wt.day_6_18],
+      ["Nightly", "6pm–6am", "#5c6bc0", td.night_18_6, wt.night_18_6],
+    ];
+
+    const tbody = document.getElementById("totals-tbody");
+    clear(tbody);
+
+    for (const [label, rng, col, tVal, wVal] of rows) {
+      const tFmt = fmtMinText(tVal);
+      const wFmt = fmtMinText(wVal);
+      tbody.appendChild(el("tr", {}, [
+        el("th", { scope: "row" }, [
+          el("span", { class: "swatch", style: `background:${col}` }),
+          label,
+          el("span", { class: "range-hint", text: `(${rng})` }),
+        ]),
+        el("td", { class: "num" }, [
+          tFmt.main,
+          tFmt.sub ? el("span", { class: "sub-val", text: tFmt.sub }) : null,
+        ]),
+        el("td", { class: "num" }, [
+          wFmt.main,
+          wFmt.sub ? el("span", { class: "sub-val", text: wFmt.sub }) : null,
+        ]),
+      ]));
+    }
+
+    // Longest Closure row
+    const wkL = wt.longest || {};
+    tbody.appendChild(el("tr", {}, [
+      el("th", { scope: "row" }, [
+        el("span", { class: "swatch", style: "background:#8e24aa" }),
+        "Longest Closure",
+      ]),
+      el("td", { class: "num" }, td.max_s > 0
+        ? [
+            `${Number(td.max_min).toFixed(2)} min`,
+            el("span", { class: "sub-val", text: `(${td.max_mmss} · down ${td.max_down})` }),
+          ]
+        : ["0.0 min"]),
+      el("td", { class: "num" }, wkL.max_s > 0
+        ? [
+            `${Number(wkL.max_min).toFixed(2)} min`,
+            el("span", { class: "sub-val", text: `(${wkL.day} ${wkL.max_down})` }),
+          ]
+        : ["0.0 min"]),
+    ]));
+
+    // Closures Count row
+    tbody.appendChild(el("tr", {}, [
+      el("th", { scope: "row", text: "Closures Count" }),
+      el("td", { class: "num", text: String(td.closures ?? 0) }),
+      el("td", { class: "num", text: String(wt.closures ?? 0) }),
+    ]));
+  }
+
+  function renderLegend(containerId, series) {
+    const host = document.getElementById(containerId);
+    clear(host);
+    for (const s of series) {
+      host.appendChild(el("span", { class: "legend-item" }, [
+        el("span", { class: "swatch", style: `background:${s.color};margin-right:0` }),
+        s.label,
+      ]));
+    }
+  }
+
+  function renderGroupedBarChart(containerId, days, series, opts) {
+    const host = document.getElementById(containerId);
+    clear(host);
+    const H = opts.height || 170;
+    let maxVal = 0;
+    for (const day of days) {
+      for (const s of series) {
+        const v = Number(day[s.key] || 0);
+        if (v > maxVal) maxVal = v;
+      }
+    }
+    const yMax = opts.niceMax(maxVal);
+
+    const plot = el("div", { class: "bar-plot", style: `height:${H}px` });
+    for (const i of [4, 3, 2, 1, 0]) {
+      const val = (yMax * i) / 4;
+      const lbl = opts.roundAxis ? String(Math.round(val)) : (Number.isInteger(val) ? String(val) : val.toFixed(1));
+      const pct = ((4 - i) / 4) * 100;
+      plot.appendChild(el("div", {
+        class: `bar-gridline${i === 0 ? " is-zero" : ""}`,
+        style: `top:${pct}%`,
+      }, [el("span", { class: "bar-gridlabel", text: lbl })]));
+    }
+
+    const cols = el("div", { class: "bar-cols", style: `height:${H + 34}px` });
+    days.forEach((day, idx) => {
+      const posClass = idx <= 1 ? "pos-left" : (idx >= 5 ? "pos-right" : "pos-mid");
+      const tip = el("div", { class: `bgw-tip ${posClass}` });
+      tip.appendChild(el("div", {
+        class: "bgw-tip-title",
+        text: opts.tipTitle ? opts.tipTitle(day) : `${day.day} ${day.label}`,
+      }));
+      if (opts.tipBody) {
+        for (const node of opts.tipBody(day)) tip.appendChild(node);
+      } else {
+        for (const s of series) {
+          tip.appendChild(el("div", { class: "bgw-tip-row" }, [
+            el("span", {}, [
+              el("span", { class: "swatch", style: `background:${s.color};width:7px;height:7px;margin-right:5px` }),
+              s.label,
+            ]),
+            el("b", { text: `${Number(day[s.key] || 0).toFixed(opts.decimals ?? 1)} m` }),
+          ]));
+        }
+      }
+
+      const group = el("div", {
+        class: "bgw-group",
+        style: `height:${H}px;max-width:${opts.groupMaxW || 74}px`,
+      });
+      for (const s of series) {
+        const v = Number(day[s.key] || 0);
+        const hPx = v > 0 ? Math.max(opts.minBarPx || 3, Math.round((v / yMax) * H)) : 0;
+        const valText = opts.barValText ? opts.barValText(v) : (v >= 10 ? String(Math.round(v)) : v.toFixed(1));
+        group.appendChild(el("div", {
+          class: "bgw-bar-wrap",
+          style: `height:${H}px;width:${opts.barWidth || "28%"}`,
+        }, [
+          v > 0 ? el("div", { class: "bgw-bar-val", text: valText }) : null,
+          el("div", {
+            class: "bgw-bar",
+            style: `height:${hPx}px;background:${s.color}`,
+          }),
+        ]));
+      }
+
+      cols.appendChild(el("div", { class: "bgw-col", tabindex: "0" }, [
+        tip,
+        group,
+        el("div", { class: "bgw-day" }, [
+          el("div", { class: `bgw-day-name${day.is_today ? " is-today" : ""}`, text: `${day.day}${day.is_today ? " •" : ""}` }),
+          el("div", { class: "bgw-day-date", text: day.label }),
+        ]),
+      ]));
+    });
+
+    plot.appendChild(cols);
+    host.appendChild(plot);
+  }
+
+  function renderWeeklyCharts(week) {
+    const days = (week && week.days) || [];
+    const label = (week && week.week_label) || "";
+    document.getElementById("bar-daily-meta").textContent = `${label} (min)`;
+    document.getElementById("bar-peak-meta").textContent = `${label} (min)`;
+    document.getElementById("bar-longest-meta").textContent = `${label} (min · hover or tap bar for details)`;
+
+    const dailySeries = [
+      { key: "daily_24h", label: "Daily 24h (12am–12am)", color: "#e53935" },
+      { key: "day_6_18", label: "Daytime (6am–6pm)", color: "#fb8c00" },
+      { key: "night_18_6", label: "Nightly (6pm–6am)", color: "#5c6bc0" },
+    ];
+    renderLegend("legend-daily", dailySeries);
+    renderGroupedBarChart("chart-weekly-daily", days, dailySeries, {
+      height: 170,
+      roundAxis: true,
+      barWidth: "28%",
+      groupMaxW: 74,
+      niceMax: (v) => (v <= 0 ? 20 : Math.max(20, Math.ceil((v * 1.15) / 4 / 5) * 5 * 4)),
+      tipTitle: (d) => `${d.day} ${d.label} (${d.closures} closures)`,
+    });
+
+    const peakSeries = [
+      { key: "am_peak_7_9", label: "Morning Peak (7am–9am)", color: "#ffb300" },
+      { key: "pm_peak_17_19", label: "Evening Peak (5pm–7pm)", color: "#00897b" },
+    ];
+    renderLegend("legend-peak", peakSeries);
+    renderGroupedBarChart("chart-weekly-peak", days, peakSeries, {
+      height: 160,
+      roundAxis: true,
+      barWidth: "40%",
+      groupMaxW: 64,
+      niceMax: (v) => (v <= 0 ? 20 : Math.max(20, Math.ceil((v * 1.18) / 4 / 5) * 5 * 4)),
+      barValText: (v) => v.toFixed(1),
+    });
+
+    renderGroupedBarChart("chart-weekly-longest", days, [
+      { key: "max_min", label: "Longest closure", color: "#8e24aa" },
+    ], {
+      height: 155,
+      roundAxis: false,
+      barWidth: "100%",
+      groupMaxW: 44,
+      minBarPx: 4,
+      niceMax: (v) => (v <= 0 ? 4 : Math.max(4, Math.ceil((v * 1.25) / 4) * 4)),
+      barValText: (v) => v.toFixed(2),
+      tipBody: (d) => {
+        if (!d.max_s) return [el("div", { text: "No closures recorded" })];
+        const items = [
+          el("div", {}, ["Duration: ", el("b", { text: `${Number(d.max_min).toFixed(2)} min (${d.max_mmss})` })]),
+          el("div", {}, ["Down at: ", el("b", { text: d.max_down })]),
+          el("div", { text: `Lifted at: ${d.max_up}` }),
+        ];
+        if (d.max_trains) items.push(el("div", { style: "opacity:0.85;margin-top:2px", text: d.max_trains }));
+        return items;
+      },
+    });
+  }
+
+  function intervalsToSteps(intervals, wStartS, wEndS) {
+    const pts = [];
+    const clipped = (intervals || [])
+      .map(([a, b]) => [Math.max(wStartS, Number(a)), Math.min(wEndS, Number(b))])
+      .filter(([a, b]) => b > a)
+      .sort((x, y) => x[0] - y[0]);
+
+    let startVal = 0;
+    let idx = 0;
+    if (clipped.length && clipped[0][0] <= wStartS) {
+      startVal = 1;
+      pts.push([wStartS * 1000, 1]);
+      pts.push([clipped[0][1] * 1000, 0]);
+      idx = 1;
+    } else {
+      pts.push([wStartS * 1000, startVal]);
+    }
+
+    for (; idx < clipped.length; idx++) {
+      const [a, b] = clipped[idx];
+      pts.push([a * 1000, 1]);
+      if (b < wEndS) {
+        pts.push([b * 1000, 0]);
+      }
+    }
+    const lastVal = pts.length ? pts[pts.length - 1][1] : 0;
+    if (!pts.length || pts[pts.length - 1][0] < wEndS * 1000) {
+      pts.push([wEndS * 1000, lastVal]);
+    }
+    return pts;
+  }
+
+  function stepsToMs(steps, sign = 1) {
+    return (steps || []).map(([tsS, val]) => [Number(tsS) * 1000, Number(val) * sign]);
+  }
+
+  function baseApexOptions(yMin, yMax, tickAmount, height, wStartMs, wEndMs) {
+    const c = chartThemeColors();
+    return {
+      chart: {
+        type: "line",
+        height,
+        animations: { enabled: false },
+        toolbar: { show: false },
+        zoom: { enabled: false },
+        background: "transparent",
+        foreColor: c.text,
+      },
+      theme: { mode: c.mode },
+      grid: { borderColor: c.grid },
+      stroke: { curve: "stepline", width: 2 },
+      dataLabels: { enabled: false },
+      legend: { position: "top", horizontalAlign: "left" },
+      xaxis: {
+        type: "datetime",
+        min: wStartMs,
+        max: wEndMs,
+        labels: {
+          datetimeUTC: false,
+          formatter: (_val, ts) => (ts ? fmtHm.format(new Date(ts)) : ""),
+        },
+        tooltip: { enabled: false },
+      },
+      yaxis: {
+        min: yMin,
+        max: yMax,
+        tickAmount,
+        decimalsInFloat: 0,
+        labels: { formatter: (v) => String(Math.round(v)) },
+      },
+      tooltip: {
+        x: {
+          formatter: (ts) => fmtDateTime.format(new Date(ts)),
+        },
+      },
+    };
+  }
+
+  function upsertChart(key, elId, options, series) {
+    if (typeof ApexCharts === "undefined") return;
+    if (!state.charts[key]) {
+      const host = document.getElementById(elId);
+      clear(host);
+      state.charts[key] = new ApexCharts(host, { ...options, series });
+      state.charts[key].render();
+    } else {
+      state.charts[key].updateOptions({
+        xaxis: options.xaxis,
+        theme: options.theme,
+        chart: { foreColor: options.chart.foreColor },
+        grid: options.grid,
+      }, false, false);
+      state.charts[key].updateSeries(series, false);
+    }
+  }
+
+  function renderTimelines(d) {
+    const tl = d.timelines || {};
+    const nowS = Number(tl.now_ts || d.generated_ts);
+    const dataStartS = d.gate && d.gate.data_start_ts ? Number(d.gate.data_start_ts) : nowS - 86400;
+
+    const w30Start = nowS - 1800;
+    const w24Start = Math.max(Number(tl.window_24h_start_ts || nowS - 86400), dataStartS);
+    const w2Start = Number(tl.window_2h_start_ts || nowS - 7200);
+
+    const gate30 = intervalsToSteps(tl.gate_intervals_24h, w30Start, nowS);
+    const gate24 = intervalsToSteps(tl.gate_intervals_24h, w24Start, nowS);
+    const gate2h = intervalsToSteps(tl.gate_intervals_24h, w2Start, nowS);
+
+    upsertChart(
+      "gate30",
+      "chart-gate-30m",
+      {
+        ...baseApexOptions(0, 1, 1, 220, w30Start * 1000, nowS * 1000),
+        colors: ["#e53935"],
+      },
+      [{ name: "Closed (1) / Open (0)", type: "line", data: gate30 }]
+    );
+
+    upsertChart(
+      "gate24",
+      "chart-gate-24h",
+      {
+        ...baseApexOptions(0, 1, 1, 220, w24Start * 1000, nowS * 1000),
+        colors: ["#e53935"],
+      },
+      [{ name: "Closed (1) / Open (0)", type: "line", data: gate24 }]
+    );
+
+    const inbA = stepsToMs(tl.inbound_steps_2h, +1);
+    const outA = stepsToMs(tl.outbound_steps_2h, +1);
+    const outB = stepsToMs(tl.outbound_steps_2h, -1);
+
+    const fillOpts = { type: ["solid", "solid", "solid"], opacity: [0.25, 1, 1] };
+
+    upsertChart(
+      "graphA",
+      "chart-graph-a",
+      {
+        ...baseApexOptions(0, 2.2, 2, 250, w2Start * 1000, nowS * 1000),
+        colors: ["#e53935", "#2ecc71", "#2196f3"],
+        fill: fillOpts,
+      },
+      [
+        { name: "Gate closed (0/1)", type: "area", data: gate2h },
+        { name: "Inbound (0/1/2)", type: "line", data: inbA },
+        { name: "Outbound (0/1/2)", type: "line", data: outA },
+      ]
+    );
+
+    upsertChart(
+      "graphB",
+      "chart-graph-b",
+      {
+        ...baseApexOptions(-2.2, 2.2, 4, 270, w2Start * 1000, nowS * 1000),
+        colors: ["#e53935", "#2ecc71", "#2196f3"],
+        fill: fillOpts,
+      },
+      [
+        { name: "Gate closed (0/1)", type: "area", data: gate2h },
+        { name: "Inbound (+1/+2)", type: "line", data: inbA },
+        { name: "Outbound (−1/−2)", type: "line", data: outB },
+      ]
+    );
+  }
+
+  function renderAll() {
+    const d = state.data;
+    if (!d) return;
+    renderGateHero(d);
+    renderKpis(d);
+    renderWeekSelector(d);
+    const week = (d.weeks || []).find((w) => w.week_key === state.selectedWeekKey) || (d.weeks || [])[0] || { week_key: "", week_label: "", days: [], week_totals: {} };
+    renderTotalsTable(d, week);
+    renderWeeklyCharts(week);
+    renderTimelines(d);
+    updateHeaderClock();
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    document.getElementById("refresh-btn").addEventListener("click", () => fetchFeed(true));
+    document.getElementById("week-select").addEventListener("change", (ev) => {
+      state.selectedWeekKey = ev.target.value;
+      if (state.data) {
+        const week = (state.data.weeks || []).find((w) => w.week_key === state.selectedWeekKey);
+        if (week) {
+          renderTotalsTable(state.data, week);
+          renderWeeklyCharts(week);
+        }
+      }
+    });
+
+    if (window.matchMedia) {
+      window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+        if (state.data) renderTimelines(state.data);
+      });
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && Date.now() - state.lastFetchMs > 45_000) {
+        fetchFeed(false);
+      }
+    });
+
+    fetchFeed(false);
+    setInterval(() => {
+      if (document.visibilityState !== "hidden") fetchFeed(false);
+    }, REFRESH_MS);
+    setInterval(updateHeaderClock, 1000);
+  });
+})();

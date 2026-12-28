@@ -1,0 +1,30 @@
+# Anderson St Level Crossing — Public Dashboard
+
+- **Version:** 1.0
+- **Last Updated:** 2026-12-29
+
+## Version History
+
+| Version | Date | Changes |
+| :--- | :--- | :--- |
+| 1.0 | 2026-12-29 | Initial static dashboard for GitHub Pages reading sanitized JSON from an unlisted GitHub Gist. |
+
+## Overview
+
+Read-only public status and analytics webpage for the **Anderson St Level Crossing (Yarraville)**, hosted on GitHub Pages at:
+
+- **Live page:** https://rowb1.github.io/anderson-crossing/
+- **Repository:** https://github.com/rowb1/anderson-crossing
+
+## Architecture
+
+1. `train-collector` on `HA-NUC` runs `public_publisher.py`, which builds a strictly allowlisted JSON snapshot (`crossing_feed.json`) from `/config/trains/trains.db` (opened read-only) and pushes it outbound over HTTPS to an unlisted GitHub Gist (`5e0130a19db7749029ab19585d4684cd`).
+2. Zero inbound ports or tunnels are opened on the home network.
+3. No battery telemetry, LoRa RSSI/SNR, camera streams, internal IP addresses, hostnames, trip/set IDs, or discrepancy debug logs are published.
+4. This static site fetches the Gist JSON using GitHub's ETag (`If-None-Match`) caching (falling back to the raw Gist URL if rate-limited) and renders:
+   - Live animated 90° boom-gate SVG and ticking state duration counter
+   - Today's closure and gate-efficiency KPIs
+   - ISO week selector with Down-Time Totals table and three weekly bar charts
+   - Stepped ApexCharts timelines (30 min & 24 h gate state, plus 2 h Graph A & Graph B trains vs gate)
+
+All times are displayed in `Australia/Melbourne`.
