@@ -1,12 +1,13 @@
 # Anderson St Level Crossing — Public Dashboard
 
-- **Version:** 1.0
+- **Version:** 1.1
 - **Last Updated:** 2026-12-29
 
 ## Version History
 
 | Version | Date | Changes |
 | :--- | :--- | :--- |
+| 1.1 | 2026-12-29 | Added top ~30 s data-freshness banner with "Poll latest data now" button, tightened auto-refresh to 30 s, and added rate-limit reset auto-recovery in `app.js`. |
 | 1.0 | 2026-12-29 | Initial static dashboard for GitHub Pages reading sanitized JSON from an unlisted GitHub Gist. |
 
 ## Overview

@@ -24,6 +24,13 @@
       </div>
     </header>
 
+    <div class="banner banner-info" role="region" aria-label="Data freshness notice">
+      <div class="banner-info-text">
+        <strong>Data freshness:</strong> Data shown here may be up to ~30 seconds out of date. Crossing state changes are pushed automatically within a few seconds.
+      </div>
+      <button id="banner-refresh-btn" class="btn btn-primary" type="button">Poll latest data now</button>
+    </div>
+
     <div id="stale-banner" class="banner banner-warn" hidden role="alert">
       Feed data may be stale — last snapshot was generated more than 15 minutes ago.
     </div>
@@ -224,7 +231,7 @@
     <footer class="site-footer">
       <p>
         Anderson St Level Crossing — Yarraville · Read-only public feed ·
-        Auto-refreshes every 60 s while open · All times in <code>Australia/Melbourne</code>.
+        Auto-refreshes every 30 s while open · All times in <code>Australia/Melbourne</code>.
       </p>
     </footer>
   </div>

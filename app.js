@@ -7,7 +7,7 @@
   const API_URL = `https://api.github.com/gists/${GIST_ID}`;
   const RAW_URL = `https://gist.githubusercontent.com/${GIST_OWNER}/${GIST_ID}/raw/${FEED_FILE}`;
   const TZ = "Australia/Melbourne";
-  const REFRESH_MS = 60_000;
+  const REFRESH_MS = 30_000;
   const STALE_S = 900;
 
   const fmtTime = new Intl.DateTimeFormat("en-AU", {
@@ -38,6 +38,8 @@
     data: null,
     etag: null,
     useRawFallback: false,
+    rateLimitRemaining: 60,
+    rateLimitResetMs: 0,
     selectedWeekKey: null,
     lastFetchMs: 0,
     charts: {},
@@ -105,25 +107,43 @@
   }
 
   async function fetchFeed(force = false) {
-    if (state.inFlight) return;
+    if (state.inFlight) return false;
     state.inFlight = true;
     const errBanner = document.getElementById("error-banner");
 
     try {
+      // Auto-recover from raw fallback once GitHub's rate-limit window resets.
+      if (state.useRawFallback && state.rateLimitResetMs > 0 && Date.now() >= state.rateLimitResetMs) {
+        state.useRawFallback = false;
+        state.rateLimitRemaining = 60;
+      }
+
+      const canTryApi = !state.useRawFallback || (force && (state.rateLimitRemaining > 1 || Date.now() >= state.rateLimitResetMs));
       let json = null;
-      if (!state.useRawFallback) {
+      if (canTryApi) {
         const headers = { Accept: "application/vnd.github+json" };
         if (state.etag && !force) headers["If-None-Match"] = state.etag;
         const resp = await fetch(API_URL, { headers, cache: "no-store" });
-        const rem = Number(resp.headers.get("X-RateLimit-Remaining") || "60");
-        if (Number.isFinite(rem) && rem <= 8) {
-          state.useRawFallback = true;
+        const remHeader = resp.headers.get("X-RateLimit-Remaining");
+        if (remHeader !== null) {
+          const rem = Number(remHeader);
+          if (Number.isFinite(rem)) {
+            state.rateLimitRemaining = rem;
+            if (rem <= 8) state.useRawFallback = true;
+          }
+        }
+        const resetHeader = resp.headers.get("X-RateLimit-Reset");
+        if (resetHeader !== null) {
+          const resetSec = Number(resetHeader);
+          if (Number.isFinite(resetSec) && resetSec > 0) {
+            state.rateLimitResetMs = resetSec * 1000;
+          }
         }
         if (resp.status === 304 && state.data) {
           state.lastFetchMs = Date.now();
           errBanner.hidden = true;
           updateHeaderClock();
-          return;
+          return true;
         }
         if (resp.status === 403 || resp.status === 429) {
           state.useRawFallback = true;
@@ -160,6 +180,7 @@
 
       errBanner.hidden = true;
       renderAll();
+      return true;
     } catch (err) {
       errBanner.textContent = `Could not refresh crossing feed: ${err.message || err}`;
       errBanner.hidden = false;
@@ -168,9 +189,42 @@
         pill.className = "pill pill-stale";
         pill.textContent = "Offline";
       }
+      return false;
     } finally {
       state.inFlight = false;
     }
+  }
+
+  let pollCooldownTimer = null;
+  async function manualPoll() {
+    const bannerBtn = document.getElementById("banner-refresh-btn");
+    const headerBtn = document.getElementById("refresh-btn");
+    if (pollCooldownTimer) {
+      clearTimeout(pollCooldownTimer);
+      pollCooldownTimer = null;
+    }
+    const restore = () => {
+      if (bannerBtn) {
+        bannerBtn.textContent = "Poll latest data now";
+        bannerBtn.disabled = false;
+      }
+      if (headerBtn) {
+        headerBtn.textContent = "Refresh";
+        headerBtn.disabled = false;
+      }
+    };
+    if (bannerBtn) {
+      bannerBtn.disabled = true;
+      bannerBtn.textContent = "Polling…";
+    }
+    if (headerBtn) {
+      headerBtn.disabled = true;
+      headerBtn.textContent = "Polling…";
+    }
+    const ok = await fetchFeed(true);
+    if (bannerBtn) bannerBtn.textContent = ok ? "Up to date ✓" : "Retry poll";
+    if (headerBtn) headerBtn.textContent = ok ? "Up to date ✓" : "Retry";
+    pollCooldownTimer = setTimeout(restore, 2000);
   }
 
   function updateHeaderClock() {
@@ -688,7 +742,9 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
-    document.getElementById("refresh-btn").addEventListener("click", () => fetchFeed(true));
+    document.getElementById("refresh-btn").addEventListener("click", manualPoll);
+    const bannerBtn = document.getElementById("banner-refresh-btn");
+    if (bannerBtn) bannerBtn.addEventListener("click", manualPoll);
     document.getElementById("week-select").addEventListener("change", (ev) => {
       state.selectedWeekKey = ev.target.value;
       if (state.data) {
@@ -707,7 +763,7 @@
     }
 
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && Date.now() - state.lastFetchMs > 45_000) {
+      if (document.visibilityState === "visible" && Date.now() - state.lastFetchMs > 25_000) {
         fetchFeed(false);
       }
     });
