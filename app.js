@@ -18,6 +18,31 @@
     second: "2-digit",
     hour12: false,
   });
+  const fmtTimeTz = new Intl.DateTimeFormat("en-AU", {
+    timeZone: TZ,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+    timeZoneName: "short",
+  });
+  const fmtDayDate = new Intl.DateTimeFormat("en-AU", {
+    timeZone: TZ,
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+  const fmtPartsMelb = new Intl.DateTimeFormat("en-AU", {
+    timeZone: TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
   const fmtHm = new Intl.DateTimeFormat("en-AU", {
     timeZone: TZ,
     hour: "2-digit",
@@ -72,6 +97,10 @@
     rateLimitRemaining: 60,
     rateLimitResetMs: 0,
     selectedWeekKey: null,
+    selectedPeriod: "today",
+    customStartS: null,
+    customEndS: null,
+    closures: [],
     lastFetchMs: 0,
     charts: {},
     inFlight: false,
@@ -336,38 +365,331 @@
       : "—";
   }
 
+  function getMelbParts(epochS) {
+    const out = {};
+    for (const p of fmtPartsMelb.formatToParts(new Date(epochS * 1000))) {
+      if (p.type !== "literal") out[p.type] = Number(p.value);
+    }
+    if (out.hour === 24) out.hour = 0;
+    return out;
+  }
+
+  function melbWallToEpochS(y, m, d, hh = 0, mm = 0, ss = 0) {
+    // DST-safe wall-clock conversion via two-pass offset adjustment.
+    let guess = Math.floor(Date.UTC(y, m - 1, d, hh, mm, ss) / 1000);
+    for (let i = 0; i < 2; i++) {
+      const p = getMelbParts(guess);
+      const asUtc = Math.floor(Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) / 1000);
+      const targetUtc = Math.floor(Date.UTC(y, m - 1, d, hh, mm, ss) / 1000);
+      guess += (targetUtc - asUtc);
+    }
+    return guess;
+  }
+
+  function epochSToMelbInput(epochS) {
+    const p = getMelbParts(epochS);
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${p.year}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}`;
+  }
+
+  function parseMelbInputToEpochS(str) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(String(str || "").trim());
+    if (!m) return null;
+    return melbWallToEpochS(Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] || 0));
+  }
+
+  function medianSorted(vals) {
+    const n = vals.length;
+    if (!n) return 0;
+    const mid = Math.floor(n / 2);
+    return n % 2 === 1 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2;
+  }
+
+  function formatDirsCompact(tc, dirsCode) {
+    if (tc === null || tc === undefined) return "";
+    const n = Number(tc);
+    if (n === 0) return "0 trains";
+    const map = { I: "inbound", O: "outbound", U: "unknown" };
+    const parts = String(dirsCode || "").split(",").filter(Boolean).map((c) => map[c] || c);
+    const noun = n === 1 ? "train" : "trains";
+    return parts.length ? `${n} ${noun} (${parts.join(", ")})` : `${n} ${noun}`;
+  }
+
+  function unpackClosures(d) {
+    if (Array.isArray(d.closures_rows) && d.closures_rows.length) {
+      return d.closures_rows.map((r) => ({
+        td: Number(r[0]),
+        tu: Number(r[1]),
+        completed: Boolean(r[2]),
+        trainCount: r[3] === null || r[3] === undefined ? null : Number(r[3]),
+        dirs: r[4] || "",
+        minSafeS: r[5] === null || r[5] === undefined ? null : Number(r[5]),
+        excessS: r[6] === null || r[6] === undefined ? null : Number(r[6]),
+        dwellS: r[7] === null || r[7] === undefined ? null : Number(r[7]),
+      }));
+    }
+    const ivs = (d.timelines && (d.timelines.gate_intervals_history || d.timelines.gate_intervals_24h)) || [];
+    return ivs.map(([td, tu]) => ({
+      td: Number(td),
+      tu: Number(tu),
+      completed: true,
+      trainCount: null,
+      dirs: "",
+      minSafeS: null,
+      excessS: null,
+      dwellS: null,
+    }));
+  }
+
+  function computeWindowClosureSummary(closures, wStartS, wEndS) {
+    const inWin = [];
+    const done = [];
+    for (const c of closures) {
+      if (c.td >= wStartS && c.td < wEndS && c.tu > c.td) {
+        inWin.push(c);
+        if (c.completed) done.push(c);
+      }
+    }
+    let minC = null;
+    let maxC = null;
+    const dursDone = [];
+    for (const c of done) {
+      const dur = c.tu - c.td;
+      dursDone.push(dur);
+      if (!minC || dur < minC.dur) minC = { ...c, dur };
+    }
+    for (const c of inWin) {
+      const dur = Math.min(c.tu, wEndS) - c.td;
+      if (!maxC || dur > maxC.dur) maxC = { ...c, dur };
+    }
+    dursDone.sort((a, b) => a - b);
+    const medS = medianSorted(dursDone);
+    return { inWin, done, minC, maxC, medS };
+  }
+
   function renderKpis(d) {
     const e = d.efficiency_today || {};
     const td = d.today || {};
-    document.getElementById("today-date-label").textContent = `${td.day || ""} ${td.label || ""}`.trim();
-    document.getElementById("kpi-closures").textContent = String(td.closures ?? e.closures_today ?? 0);
+    const nowS = Number((d.timelines && d.timelines.now_ts) || d.generated_ts || Math.floor(Date.now() / 1000));
+    const dataStartS = Number((d.gate && d.gate.data_start_ts) || (d.timelines && d.timelines.history_start_ts) || nowS);
+    const nowParts = getMelbParts(nowS);
+    const todayStartS = melbWallToEpochS(nowParts.year, nowParts.month, nowParts.day, 0, 0, 0);
 
-    const bt = e.by_type || {};
+    const period = state.selectedPeriod || "today";
+    let pStartS = todayStartS;
+    let pEndS = nowS;
+    let titleText = "Today's Gate Data";
+    let dateSub = `${td.day || ""} ${td.label || ""}`.trim() || fmtDayDate.format(new Date(nowS * 1000));
+    let closuresLabel = "Closures today";
+    let downLabel = "Time down today";
+    let downSub = "12am–12am local";
+    let isToday = true;
+
+    if (period === "24h") {
+      pStartS = nowS - 86400;
+      pEndS = nowS;
+      titleText = "Gate Data — Last 24 Hours";
+      dateSub = `${fmtDayDateHm.format(new Date(pStartS * 1000))} – ${fmtDayDateHm.format(new Date(pEndS * 1000))}`;
+      closuresLabel = "Closures (24h)";
+      downLabel = "Time down (24h)";
+      downSub = "rolling 24h window";
+      isToday = false;
+    } else if (period === "7d") {
+      pStartS = nowS - 7 * 86400;
+      pEndS = nowS;
+      titleText = "Gate Data — Last 7 Days";
+      dateSub = `${fmtDayDateHm.format(new Date(pStartS * 1000))} – ${fmtDayDateHm.format(new Date(pEndS * 1000))}`;
+      closuresLabel = "Closures (7d)";
+      downLabel = "Time down (7d)";
+      downSub = "rolling 7-day window";
+      isToday = false;
+    } else if (period === "30d") {
+      pStartS = nowS - 30 * 86400;
+      pEndS = nowS;
+      titleText = "Gate Data — Last 30 Days";
+      dateSub = `${fmtDayDateHm.format(new Date(pStartS * 1000))} – ${fmtDayDateHm.format(new Date(pEndS * 1000))}`;
+      closuresLabel = "Closures (30d)";
+      downLabel = "Time down (30d)";
+      downSub = "rolling 30-day window";
+      isToday = false;
+    } else if (period === "all") {
+      pStartS = dataStartS;
+      pEndS = nowS;
+      titleText = "Gate Data — All Available Data";
+      dateSub = `${fmtDayDateHm.format(new Date(pStartS * 1000))} – ${fmtDayDateHm.format(new Date(pEndS * 1000))}`;
+      closuresLabel = "Total closures";
+      downLabel = "Total time down";
+      downSub = `${fmtDurShort(Math.max(0, pEndS - pStartS))} span`;
+      isToday = false;
+    } else if (period === "custom" && state.customStartS !== null && state.customEndS !== null && state.customEndS > state.customStartS) {
+      pStartS = state.customStartS;
+      pEndS = state.customEndS;
+      titleText = "Gate Data — Custom Period";
+      dateSub = `${fmtDayDateHm.format(new Date(pStartS * 1000))} – ${fmtDayDateHm.format(new Date(pEndS * 1000))}`;
+      closuresLabel = "Closures in period";
+      downLabel = "Time down in period";
+      downSub = `${fmtDurShort(Math.max(0, pEndS - pStartS))} window`;
+      isToday = false;
+    }
+
+    document.getElementById("kpi-card-title").textContent = titleText;
+    document.getElementById("today-date-label").textContent = dateSub;
+    document.getElementById("kpi-closures-label").textContent = closuresLabel;
+    document.getElementById("kpi-down-label").textContent = downLabel;
+    document.getElementById("kpi-down-sub").textContent = downSub;
+
+    // Partial-day cutoff notice (auto-hides permanently once full calendar day exists)
+    const noteEl = document.getElementById("partial-day-note");
+    if (noteEl) {
+      if (isToday) {
+        if (dataStartS > todayStartS) {
+          noteEl.textContent = `Note: Today's stats are not for a full day — they cover data only since the ${fmtTimeTz.format(new Date(dataStartS * 1000))} cutoff (${fmtDayDate.format(new Date(dataStartS * 1000))}).`;
+          noteEl.hidden = false;
+        } else {
+          noteEl.hidden = true;
+        }
+      } else if (pStartS < dataStartS) {
+        const coveredS = Math.max(0, Math.min(pEndS, nowS) - dataStartS);
+        noteEl.textContent = `Note: Dataset starts ${fmtFullDateTime.format(new Date(dataStartS * 1000))} — statistics below reflect the ${fmtDurShort(coveredS)} of recorded data within this period.`;
+        noteEl.hidden = false;
+      } else {
+        noteEl.hidden = true;
+      }
+    }
+
+    const cls = state.closures || [];
+    const endBound = (period === "all" || isToday) ? pEndS + 1 : pEndS;
+    const sum = computeWindowClosureSummary(cls, pStartS, endBound);
+    let downSec = 0;
+    for (const c of cls) {
+      const ov = Math.min(c.tu, pEndS) - Math.max(c.td, pStartS);
+      if (ov > 0) downSec += ov;
+    }
+
+    const useFallbackToday = isToday && !Array.isArray(d.closures_rows);
+    const fmtWhen = (ts) => (isToday ? fmtTime.format(new Date(ts * 1000)) : fmtAxisDayHm.format(new Date(ts * 1000)));
+
+    // Closures count & type breakdown
+    document.getElementById("kpi-closures").textContent = String(useFallbackToday ? (td.closures ?? e.closures_today ?? 0) : sum.inWin.length);
+    const matched = sum.done.filter((c) => c.trainCount !== null);
+    let inb = 0, out = 0, multi = 0;
+    if (useFallbackToday) {
+      const bt = e.by_type || {};
+      inb = bt.inbound || 0;
+      out = bt.outbound || 0;
+      multi = bt.multi_train || 0;
+    } else {
+      for (const c of matched) {
+        if (c.trainCount >= 2) multi++;
+        else if (c.trainCount === 1) {
+          if (c.dirs === "I") inb++;
+          else if (c.dirs === "O") out++;
+        }
+      }
+    }
     const btParts = [];
-    if (bt.inbound) btParts.push(`${bt.inbound} in`);
-    if (bt.outbound) btParts.push(`${bt.outbound} out`);
-    if (bt.multi_train) btParts.push(`${bt.multi_train} multi`);
-    const matchedN = Number(e.closures_today || 0);
+    if (inb) btParts.push(`${inb} in`);
+    if (out) btParts.push(`${out} out`);
+    if (multi) btParts.push(`${multi} multi`);
+    const matchedN = useFallbackToday ? Number(e.closures_today || 0) : matched.length;
     document.getElementById("kpi-by-type").textContent = btParts.length
       ? `${matchedN} matched: ${btParts.join(" · ")}`
       : (matchedN ? `${matchedN} matched cycles` : "No matched cycles yet");
 
-    document.getElementById("kpi-down-total").textContent = fmtMinText(td.daily_24h).main;
+    // Total time down
+    const downMin = useFallbackToday ? Number(td.daily_24h || 0) : downSec / 60;
+    document.getElementById("kpi-down-total").textContent = fmtMinText(downMin).main;
 
-    if (td.max_s > 0) {
+    // Shortest closure
+    if (sum.minC) {
+      document.getElementById("kpi-shortest").textContent = fmtMmSs(sum.minC.dur);
+      document.getElementById("kpi-shortest-sub").textContent = [
+        `${sum.minC.dur}s`,
+        `down ${fmtWhen(sum.minC.td)}`,
+        formatDirsCompact(sum.minC.trainCount, sum.minC.dirs),
+      ].filter(Boolean).join(" · ");
+    } else if (useFallbackToday && Number(e.min_closure_s || 0) > 0) {
+      const ms = Number(e.min_closure_s);
+      document.getElementById("kpi-shortest").textContent = fmtMmSs(ms);
+      document.getElementById("kpi-shortest-sub").textContent = [
+        `${Math.round(ms)}s`,
+        e.min_down ? `down ${e.min_down}` : "",
+        e.min_trains || "",
+      ].filter(Boolean).join(" · ");
+    } else {
+      document.getElementById("kpi-shortest").textContent = "—";
+      document.getElementById("kpi-shortest-sub").textContent = "No completed closures";
+    }
+
+    // Longest closure
+    if (sum.maxC) {
+      document.getElementById("kpi-longest").textContent = fmtMmSs(sum.maxC.dur);
+      document.getElementById("kpi-longest-sub").textContent = [
+        `${sum.maxC.dur}s`,
+        `down ${fmtWhen(sum.maxC.td)}`,
+        formatDirsCompact(sum.maxC.trainCount, sum.maxC.dirs),
+      ].filter(Boolean).join(" · ");
+    } else if (useFallbackToday && Number(td.max_s || 0) > 0) {
       document.getElementById("kpi-longest").textContent = td.max_mmss || fmtMmSs(td.max_s);
       document.getElementById("kpi-longest-sub").textContent = [td.max_down ? `down ${td.max_down}` : "", td.max_trains || ""]
         .filter(Boolean)
         .join(" · ");
     } else {
-      document.getElementById("kpi-longest").textContent = "0.0 min";
-      document.getElementById("kpi-longest-sub").textContent = "No closures today";
+      document.getElementById("kpi-longest").textContent = "—";
+      document.getElementById("kpi-longest-sub").textContent = "No closures in period";
     }
 
-    document.getElementById("kpi-avg-closure").textContent = `${Number(e.avg_closure_s || 0).toFixed(1)} s`;
-    document.getElementById("kpi-avg-dwell").textContent = `avg dwell overlap ${Number(e.avg_dwell_overlap_s || 0).toFixed(1)} s`;
-    document.getElementById("kpi-efficiency").textContent = `${Number(e.efficiency_pct || 0).toFixed(1)}%`;
-    document.getElementById("kpi-excess").textContent = `${Number(e.avg_excess_down_s || 0).toFixed(1)} s`;
+    // Median closure
+    if (sum.done.length) {
+      document.getElementById("kpi-median").textContent = fmtMmSs(Math.round(sum.medS));
+      document.getElementById("kpi-median-sub").textContent = `${sum.medS.toFixed(1)} s · ${sum.done.length} completed`;
+    } else if (useFallbackToday && Number(e.median_closure_s || 0) > 0) {
+      const meds = Number(e.median_closure_s);
+      document.getElementById("kpi-median").textContent = fmtMmSs(Math.round(meds));
+      document.getElementById("kpi-median-sub").textContent = `${meds.toFixed(1)} s`;
+    } else {
+      document.getElementById("kpi-median").textContent = "—";
+      document.getElementById("kpi-median-sub").textContent = "No completed closures";
+    }
+
+    // Avg closure, Efficiency, Avg excess
+    if (matched.length) {
+      const avgS = matched.reduce((acc, c) => acc + (c.tu - c.td), 0) / matched.length;
+      const avgDwell = matched.reduce((acc, c) => acc + Number(c.dwellS || 0), 0) / matched.length;
+      const avgExcess = matched.reduce((acc, c) => acc + Number(c.excessS || 0), 0) / matched.length;
+      const avgEff = matched.reduce((acc, c) => {
+        const dur = c.tu - c.td;
+        const ms = Number(c.minSafeS || 0);
+        return acc + (dur > 0 && ms > 0 ? Math.min(100, (100 * ms) / dur) : 0);
+      }, 0) / matched.length;
+      document.getElementById("kpi-avg-closure").textContent = fmtMmSs(Math.round(avgS));
+      document.getElementById("kpi-avg-dwell").textContent = `${avgS.toFixed(1)} s · dwell ${avgDwell.toFixed(1)} s`;
+      document.getElementById("kpi-efficiency").textContent = `${avgEff.toFixed(1)}%`;
+      document.getElementById("kpi-efficiency-sub").textContent = `${matched.length} matched cycles`;
+      document.getElementById("kpi-excess").textContent = `${avgExcess.toFixed(1)} s`;
+      document.getElementById("kpi-excess-sub").textContent = "per matched closure";
+    } else if (sum.done.length) {
+      const avgS = sum.done.reduce((acc, c) => acc + (c.tu - c.td), 0) / sum.done.length;
+      document.getElementById("kpi-avg-closure").textContent = fmtMmSs(Math.round(avgS));
+      document.getElementById("kpi-avg-dwell").textContent = `${avgS.toFixed(1)} s · ${sum.done.length} completed`;
+      document.getElementById("kpi-efficiency").textContent = "—";
+      document.getElementById("kpi-efficiency-sub").textContent = "vs nominal min safe";
+      document.getElementById("kpi-excess").textContent = "—";
+      document.getElementById("kpi-excess-sub").textContent = "per closure";
+    } else if (useFallbackToday && Number(e.closures_today || 0) > 0) {
+      const avgS = Number(e.avg_closure_s || 0);
+      document.getElementById("kpi-avg-closure").textContent = fmtMmSs(Math.round(avgS));
+      document.getElementById("kpi-avg-dwell").textContent = `${avgS.toFixed(1)} s · dwell ${Number(e.avg_dwell_overlap_s || 0).toFixed(1)} s`;
+      document.getElementById("kpi-efficiency").textContent = `${Number(e.efficiency_pct || 0).toFixed(1)}%`;
+      document.getElementById("kpi-excess").textContent = `${Number(e.avg_excess_down_s || 0).toFixed(1)} s`;
+    } else {
+      document.getElementById("kpi-avg-closure").textContent = "—";
+      document.getElementById("kpi-avg-dwell").textContent = "";
+      document.getElementById("kpi-efficiency").textContent = "—";
+      document.getElementById("kpi-efficiency-sub").textContent = "vs nominal min safe";
+      document.getElementById("kpi-excess").textContent = "—";
+      document.getElementById("kpi-excess-sub").textContent = "per closure";
+    }
 
     const pre = Number(e.nominal_pre_warn_s ?? 25);
     const post = Number(e.nominal_post_clear_s ?? 5);
@@ -430,6 +752,58 @@
         ]),
       ]));
     }
+
+    // Shortest, Median & Longest Closure rows
+    const nowS = Number((d.timelines && d.timelines.now_ts) || d.generated_ts || Math.floor(Date.now() / 1000));
+    const nowParts = getMelbParts(nowS);
+    const todayStartS = melbWallToEpochS(nowParts.year, nowParts.month, nowParts.day, 0, 0, 0);
+    const tdSum = computeWindowClosureSummary(state.closures || [], todayStartS, nowS + 1);
+    let wkSum = { minC: null, maxC: null, medS: 0, done: [] };
+    if (week && Array.isArray(week.days) && week.days.length && week.days[0].date) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(week.days[0].date);
+      if (m) {
+        const wkStartS = melbWallToEpochS(Number(m[1]), Number(m[2]), Number(m[3]), 0, 0, 0);
+        wkSum = computeWindowClosureSummary(state.closures || [], wkStartS, wkStartS + 7 * 86400);
+      }
+    }
+
+    tbody.appendChild(el("tr", {}, [
+      el("th", { scope: "row" }, [
+        el("span", { class: "swatch", style: "background:#26a69a" }),
+        "Shortest Closure",
+      ]),
+      el("td", { class: "num" }, tdSum.minC
+        ? [
+            fmtMmSs(tdSum.minC.dur),
+            el("span", { class: "sub-val", text: `(${tdSum.minC.dur}s · down ${fmtTime.format(new Date(tdSum.minC.td * 1000))})` }),
+          ]
+        : ["—"]),
+      el("td", { class: "num" }, wkSum.minC
+        ? [
+            fmtMmSs(wkSum.minC.dur),
+            el("span", { class: "sub-val", text: `(${fmtAxisDayHm.format(new Date(wkSum.minC.td * 1000))})` }),
+          ]
+        : ["—"]),
+    ]));
+
+    tbody.appendChild(el("tr", {}, [
+      el("th", { scope: "row" }, [
+        el("span", { class: "swatch", style: "background:#78909c" }),
+        "Median Closure",
+      ]),
+      el("td", { class: "num" }, tdSum.done.length
+        ? [
+            fmtMmSs(Math.round(tdSum.medS)),
+            el("span", { class: "sub-val", text: `(${tdSum.medS.toFixed(1)} s)` }),
+          ]
+        : ["—"]),
+      el("td", { class: "num" }, wkSum.done.length
+        ? [
+            fmtMmSs(Math.round(wkSum.medS)),
+            el("span", { class: "sub-val", text: `(${wkSum.medS.toFixed(1)} s)` }),
+          ]
+        : ["—"]),
+    ]));
 
     // Longest Closure row
     const wkL = wt.longest || {};
@@ -1172,6 +1546,7 @@
   function renderAll() {
     const d = state.data;
     if (!d) return;
+    state.closures = unpackClosures(d);
     renderGateHero(d);
     renderKpis(d);
     renderWeekSelector(d);
@@ -1196,6 +1571,80 @@
         }
       }
     });
+
+    const periodSel = document.getElementById("period-select");
+    const customForm = document.getElementById("custom-period-form");
+    const startInput = document.getElementById("period-start");
+    const endInput = document.getElementById("period-end");
+    const periodErr = document.getElementById("custom-period-error");
+
+    const showPeriodError = (msg) => {
+      if (!periodErr) return;
+      periodErr.textContent = msg;
+      periodErr.hidden = !msg;
+    };
+
+    if (periodSel) {
+      periodSel.addEventListener("change", () => {
+        const val = periodSel.value;
+        state.selectedPeriod = val;
+        if (customForm) customForm.hidden = val !== "custom";
+        showPeriodError("");
+        if (val === "custom" && state.data) {
+          const nowS = Number((state.data.timelines && state.data.timelines.now_ts) || state.data.generated_ts || Math.floor(Date.now() / 1000));
+          const dataStartS = Number((state.data.gate && state.data.gate.data_start_ts) || nowS - 86400);
+          if (state.customStartS === null || state.customEndS === null) {
+            state.customStartS = Math.max(dataStartS, nowS - 86400);
+            state.customEndS = nowS;
+          }
+          if (startInput && !startInput.value) startInput.value = epochSToMelbInput(state.customStartS);
+          if (endInput && !endInput.value) endInput.value = epochSToMelbInput(state.customEndS);
+        }
+        if (state.data) renderKpis(state.data);
+      });
+    }
+
+    if (customForm && startInput && endInput) {
+      const clearCustomValidity = () => {
+        startInput.setCustomValidity("");
+        endInput.setCustomValidity("");
+        startInput.removeAttribute("aria-invalid");
+        endInput.removeAttribute("aria-invalid");
+        showPeriodError("");
+      };
+      startInput.addEventListener("input", clearCustomValidity);
+      endInput.addEventListener("input", clearCustomValidity);
+      customForm.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        clearCustomValidity();
+        const s = parseMelbInputToEpochS(startInput.value);
+        const e = parseMelbInputToEpochS(endInput.value);
+        if (s === null) {
+          startInput.setCustomValidity("Please choose a valid start date and time.");
+          startInput.setAttribute("aria-invalid", "true");
+          showPeriodError("Please choose a valid start date and time.");
+          startInput.focus();
+          return;
+        }
+        if (e === null) {
+          endInput.setCustomValidity("Please choose a valid end date and time.");
+          endInput.setAttribute("aria-invalid", "true");
+          showPeriodError("Please choose a valid end date and time.");
+          endInput.focus();
+          return;
+        }
+        if (e <= s) {
+          endInput.setCustomValidity("End time must be after start time.");
+          endInput.setAttribute("aria-invalid", "true");
+          showPeriodError("End time must be after start time.");
+          endInput.focus();
+          return;
+        }
+        state.customStartS = s;
+        state.customEndS = e;
+        if (state.data) renderKpis(state.data);
+      });
+    }
 
     if (window.matchMedia) {
       window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {

@@ -18,6 +18,14 @@
         <p class="subtitle">Public Boom-Gate Status &amp; Down-Time Dashboard · Melbourne (AEST/AEDT)</p>
       </div>
       <div class="header-controls">
+        <a
+          id="live-camera-link"
+          class="btn btn-cam-link"
+          href="http://homeassistant.local:8123/lovelace-trains/trains"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Opens live Train Station camera view on Home Assistant (requires home Wi-Fi or VPN)"
+        >📹 Live camera view <span class="cam-lan-tag">(Home LAN)</span></a>
         <span id="status-pill" class="pill pill-loading" role="status" aria-live="polite">Loading…</span>
         <span id="updated-label" class="meta-text">Waiting for feed</span>
         <button id="refresh-btn" class="btn" type="button">Refresh</button>
@@ -89,25 +97,66 @@
         </article>
 
         <article class="card kpi-card">
-          <div class="card-head">
-            <h2>Today's Gate Efficiency</h2>
-            <span id="today-date-label" class="meta-text">Today</span>
+          <div class="card-head kpi-card-head">
+            <div>
+              <h2 id="kpi-card-title">Today's Gate Data</h2>
+              <span id="today-date-label" class="meta-text">Today</span>
+            </div>
+            <div class="period-picker">
+              <label for="period-select">Period</label>
+              <select id="period-select" name="period" class="select select-sm">
+                <option value="today" selected>Today (since 12am)</option>
+                <option value="24h">Last 24 hours</option>
+                <option value="7d">Last 7 days (week)</option>
+                <option value="30d">Last 30 days (month)</option>
+                <option value="all">All available data</option>
+                <option value="custom">Custom period…</option>
+              </select>
+            </div>
           </div>
+
+          <div id="partial-day-note" class="partial-day-note" role="note" hidden></div>
+
+          <form id="custom-period-form" class="custom-period-form" aria-labelledby="kpi-card-title" hidden novalidate>
+            <div class="period-field">
+              <label for="period-start">From (Melbourne)</label>
+              <input type="datetime-local" id="period-start" name="period_start" class="input-dt" required>
+            </div>
+            <div class="period-field">
+              <label for="period-end">To (Melbourne)</label>
+              <input type="datetime-local" id="period-end" name="period_end" class="input-dt" required>
+            </div>
+            <div class="period-actions">
+              <button type="submit" class="btn btn-sm btn-primary">Apply period</button>
+            </div>
+            <p id="custom-period-error" class="period-error" role="status" aria-live="polite" hidden></p>
+          </form>
+
           <div class="kpi-grid">
             <div class="kpi-tile">
-              <span class="kpi-label">Closures today</span>
+              <span id="kpi-closures-label" class="kpi-label">Closures today</span>
               <span id="kpi-closures" class="kpi-val tabular">—</span>
               <span id="kpi-by-type" class="kpi-sub"></span>
             </div>
             <div class="kpi-tile">
-              <span class="kpi-label">Time down today</span>
+              <span id="kpi-down-label" class="kpi-label">Time down today</span>
               <span id="kpi-down-total" class="kpi-val tabular">—</span>
-              <span class="kpi-sub">12am–12am local</span>
+              <span id="kpi-down-sub" class="kpi-sub">12am–12am local</span>
+            </div>
+            <div class="kpi-tile">
+              <span class="kpi-label">Shortest closure</span>
+              <span id="kpi-shortest" class="kpi-val tabular">—</span>
+              <span id="kpi-shortest-sub" class="kpi-sub"></span>
             </div>
             <div class="kpi-tile">
               <span class="kpi-label">Longest closure</span>
               <span id="kpi-longest" class="kpi-val tabular">—</span>
               <span id="kpi-longest-sub" class="kpi-sub"></span>
+            </div>
+            <div class="kpi-tile">
+              <span class="kpi-label">Median closure</span>
+              <span id="kpi-median" class="kpi-val tabular">—</span>
+              <span id="kpi-median-sub" class="kpi-sub"></span>
             </div>
             <div class="kpi-tile">
               <span class="kpi-label">Avg closure</span>
@@ -117,12 +166,12 @@
             <div class="kpi-tile">
               <span class="kpi-label">Gate efficiency</span>
               <span id="kpi-efficiency" class="kpi-val tabular">—</span>
-              <span class="kpi-sub">vs nominal min safe</span>
+              <span id="kpi-efficiency-sub" class="kpi-sub">vs nominal min safe</span>
             </div>
             <div class="kpi-tile">
               <span class="kpi-label">Avg excess down</span>
               <span id="kpi-excess" class="kpi-val tabular">—</span>
-              <span class="kpi-sub">per closure</span>
+              <span id="kpi-excess-sub" class="kpi-sub">per closure</span>
             </div>
           </div>
           <p id="benchmark-note" class="footnote">

@@ -1,12 +1,13 @@
 # Anderson St Level Crossing — Public Dashboard
 
-- **Version:** 1.6
+- **Version:** 1.7
 - **Last Updated:** 2026-12-29
 
 ## Version History
 
 | Version | Date | Changes |
 | :--- | :--- | :--- |
+| 1.7 | 2026-12-29 | Renamed `Today's Gate Efficiency` to `Today's Gate Data`, added auto-hiding partial-day cutoff notice (visible only when `data_start_ts > today 00:00 Melbourne`), added **Shortest closure** and **Median closure** tiles & table rows, added interactive **Period selector** (`Today`, `Last 24h`, `Last 7d`, `Last 30d`, `All available`, `Custom period…` with Melbourne `datetime-local` inputs) backed by 95-day compact `closures_rows` in `public_publisher.py`, and added Home-LAN `Live camera view` link (`http://homeassistant.local:8123/lovelace-trains/trains`). |
 | 1.6 | 2026-12-29 | Made `Boom gate state vs trains as detected by camera` full-bleed across the viewport, defaulted to a 60-minute (`now() - 60m`) window, added horizontal scrolling (accessible range slider, chart drag-to-pan, horizontal/`Shift+wheel`), quick-jump buttons (`−1 week`, `−24 hrs`, `−1 hr`, `+1 hr`, `+24 hrs`, `Live`), day/date/time formatting across range label/axis/tooltips/dialog, and compact 7-day + 1 h history backed by `public_publisher.py` back to `boom1` field start (`2026-12-28 12:00 AEDT`). |
 | 1.5 | 2026-12-29 | Removed Graph A, renamed Graph B to `Boom gate state vs trains as detected by camera`, and added `-2.5` amber GTFS-R Yarraville Station arrival dots with Train ID labels, hover tooltips, and a light-dismiss click pop-up dialog (`<dialog closedby="any">`). |
 | 1.4 | 2026-12-29 | Added `train_log_start_ts` Graph A/B window clamping after Option A scrub of `05:38–12:07:40 AEDT` corrupt camera/efficiency rows, and unified `Closures today` KPI with physical `boom1` closures. |
