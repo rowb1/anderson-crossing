@@ -1,12 +1,13 @@
 # Anderson St Level Crossing — Public Dashboard
 
-- **Version:** 1.1
+- **Version:** 1.2
 - **Last Updated:** 2026-12-29
 
 ## Version History
 
 | Version | Date | Changes |
 | :--- | :--- | :--- |
+| 1.2 | 2026-12-29 | Backed 2 h Graph A/B timelines by persistent `train_state_log` in `trains.db` (survives restarts, matches HA-NUC), and tightened Graph A/B Y-axes (`0..2`, `-2..2`) so step lines align cleanly with gridlines. |
 | 1.1 | 2026-12-29 | Added top ~30 s data-freshness banner with "Poll latest data now" button, tightened auto-refresh to 30 s, and added rate-limit reset auto-recovery in `app.js`. |
 | 1.0 | 2026-12-29 | Initial static dashboard for GitHub Pages reading sanitized JSON from an unlisted GitHub Gist. |
 

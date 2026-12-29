@@ -701,7 +701,7 @@
       "graphA",
       "chart-graph-a",
       {
-        ...baseApexOptions(0, 2.2, 2, 250, w2Start * 1000, nowS * 1000),
+        ...baseApexOptions(0, 2, 2, 250, w2Start * 1000, nowS * 1000),
         colors: ["#e53935", "#2ecc71", "#2196f3"],
         fill: fillOpts,
       },
@@ -716,7 +716,7 @@
       "graphB",
       "chart-graph-b",
       {
-        ...baseApexOptions(-2.2, 2.2, 4, 270, w2Start * 1000, nowS * 1000),
+        ...baseApexOptions(-2, 2, 4, 270, w2Start * 1000, nowS * 1000),
         colors: ["#e53935", "#2ecc71", "#2196f3"],
         fill: fillOpts,
       },
