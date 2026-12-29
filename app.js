@@ -295,14 +295,17 @@
     const e = d.efficiency_today || {};
     const td = d.today || {};
     document.getElementById("today-date-label").textContent = `${td.day || ""} ${td.label || ""}`.trim();
-    document.getElementById("kpi-closures").textContent = String(e.closures_today ?? 0);
+    document.getElementById("kpi-closures").textContent = String(td.closures ?? e.closures_today ?? 0);
 
     const bt = e.by_type || {};
     const btParts = [];
     if (bt.inbound) btParts.push(`${bt.inbound} in`);
     if (bt.outbound) btParts.push(`${bt.outbound} out`);
     if (bt.multi_train) btParts.push(`${bt.multi_train} multi`);
-    document.getElementById("kpi-by-type").textContent = btParts.length ? btParts.join(" · ") : "No train cycles yet";
+    const matchedN = Number(e.closures_today || 0);
+    document.getElementById("kpi-by-type").textContent = btParts.length
+      ? `${matchedN} matched: ${btParts.join(" · ")}`
+      : (matchedN ? `${matchedN} matched cycles` : "No matched cycles yet");
 
     document.getElementById("kpi-down-total").textContent = fmtMinText(td.daily_24h).main;
 
@@ -665,7 +668,9 @@
 
     const w30Start = nowS - 1800;
     const w24Start = Math.max(Number(tl.window_24h_start_ts || nowS - 86400), dataStartS);
-    const w2Start = Number(tl.window_2h_start_ts || nowS - 7200);
+    const rawW2Start = Number(tl.window_2h_start_ts || nowS - 7200);
+    const tlogStart = tl.train_log_start_ts ? Number(tl.train_log_start_ts) : 0;
+    const w2Start = Math.max(rawW2Start, tlogStart > 0 && tlogStart < nowS ? tlogStart : rawW2Start);
 
     const gate30 = intervalsToSteps(tl.gate_intervals_24h, w30Start, nowS);
     const gate24 = intervalsToSteps(tl.gate_intervals_24h, w24Start, nowS);
