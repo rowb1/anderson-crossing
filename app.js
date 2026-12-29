@@ -9,6 +9,7 @@
   const TZ = "Australia/Melbourne";
   const REFRESH_MS = 30_000;
   const STALE_S = 900;
+  const GRAPH_SPAN_S = 3600; // Default 60-minute window
 
   const fmtTime = new Intl.DateTimeFormat("en-AU", {
     timeZone: TZ,
@@ -33,6 +34,36 @@
     second: "2-digit",
     hour12: false,
   });
+  const fmtDayDateHm = new Intl.DateTimeFormat("en-AU", {
+    timeZone: TZ,
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const fmtAxisDayHm = new Intl.DateTimeFormat("en-AU", {
+    timeZone: TZ,
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const fmtFullDateTime = new Intl.DateTimeFormat("en-AU", {
+    timeZone: TZ,
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
 
   const state = {
     data: null,
@@ -45,7 +76,13 @@
     charts: {},
     inFlight: false,
     arrivals: [],
+    allArrivals: [],
     selectedArrivalIdx: -1,
+    graphLive: true,
+    graphEndS: null,
+    histStartS: 0,
+    nowS: 0,
+    dragSuppressClickUntil: 0,
   };
 
   function el(tag, attrs = {}, children = []) {
@@ -154,10 +191,16 @@
           if (etag) state.etag = etag;
           const gist = await resp.json();
           const fileObj = gist && gist.files && gist.files[FEED_FILE];
-          if (!fileObj || !fileObj.content) {
+          if (!fileObj) {
             throw new Error("Feed file missing in Gist");
           }
-          json = JSON.parse(fileObj.content);
+          if (!fileObj.truncated && fileObj.content) {
+            json = JSON.parse(fileObj.content);
+          } else {
+            const rawResp = await fetch(fileObj.raw_url || `${RAW_URL}?t=${Date.now()}`, { cache: "no-store" });
+            if (!rawResp.ok) throw new Error(`Raw feed HTTP ${rawResp.status}`);
+            json = await rawResp.json();
+          }
         } else {
           throw new Error(`GitHub API HTTP ${resp.status}`);
         }
@@ -603,6 +646,94 @@
     return (steps || []).map(([tsS, val]) => [Number(tsS) * 1000, Number(val) * sign]);
   }
 
+  function clipStepsWindow(steps, wStartS, wEndS, sign = 1) {
+    const arr = steps || [];
+    if (!arr.length) return [[wStartS * 1000, 0], [wEndS * 1000, 0]];
+    let seedVal = 0;
+    const out = [];
+    for (let i = 0; i < arr.length; i++) {
+      const ts = Number(arr[i][0]);
+      const val = Number(arr[i][1]) * sign;
+      if (ts <= wStartS) {
+        seedVal = val;
+      } else if (ts <= wEndS) {
+        if (!out.length) out.push([wStartS * 1000, seedVal]);
+        out.push([ts * 1000, val]);
+      } else {
+        break;
+      }
+    }
+    if (!out.length) {
+      return [[wStartS * 1000, seedVal], [wEndS * 1000, seedVal]];
+    }
+    if (out[out.length - 1][0] < wEndS * 1000) {
+      out.push([wEndS * 1000, out[out.length - 1][1]]);
+    }
+    return out;
+  }
+
+  function unpackAllArrivals(tl) {
+    if (Array.isArray(tl.station_arrivals_rows) && tl.station_arrivals_rows.length) {
+      return tl.station_arrivals_rows.map((r) => {
+        const ts = Number(r[0]);
+        const trainId = r[1] || "Train";
+        const consist = r[2] || null;
+        const lineCode = r[3] || "";
+        const dirCode = r[4] || "U";
+        const stopped = Boolean(r[5]);
+        const approachSpd = r[6] != null ? Number(r[6]) : null;
+        const minSpd = r[7] != null ? Number(r[7]) : null;
+        const minDist = r[8] != null ? Number(r[8]) : null;
+        const bearing = r[9] != null ? Number(r[9]) : null;
+        const zoneEnterTs = r[10] != null ? Number(r[10]) : null;
+        const zoneSec = r[11] != null ? Number(r[11]) : 0;
+        const tripId = r[12] || null;
+        const line = lineCode === "WER" ? "Werribee" : (lineCode === "WIL" ? "Williamstown" : (lineCode || "Metro"));
+        const direction = dirCode === "C" ? "citybound" : (dirCode === "O" ? "outbound" : "unknown");
+        const destination = direction === "citybound"
+          ? "Flinders St (City Loop)"
+          : (line === "Werribee" || line === "Williamstown" ? line : "Outbound");
+        return {
+          ts,
+          time: fmtFullDateTime.format(new Date(ts * 1000)),
+          shortTime: fmtTime.format(new Date(ts * 1000)),
+          train_id: String(trainId),
+          consist,
+          line,
+          direction,
+          destination,
+          stopped,
+          approach_speed_kmh: approachSpd,
+          min_speed_kmh: minSpd,
+          min_dist_m: minDist,
+          bearing_deg: bearing,
+          zone_enter_ts: zoneEnterTs,
+          zone_enter_time: zoneEnterTs ? fmtFullDateTime.format(new Date(zoneEnterTs * 1000)) : null,
+          zone_seconds: zoneSec,
+          trip_id: tripId,
+        };
+      });
+    }
+    return (tl.station_arrivals_2h || []).map((a) => {
+      const ts = Number(a.ts);
+      return {
+        ...a,
+        ts,
+        time: Number.isFinite(ts) ? fmtFullDateTime.format(new Date(ts * 1000)) : (a.time || "—"),
+        zone_enter_time: a.zone_enter_ts
+          ? fmtFullDateTime.format(new Date(Number(a.zone_enter_ts) * 1000))
+          : (a.zone_enter_time || null),
+      };
+    });
+  }
+
+  function syncSliderCssVars(slider) {
+    if (!slider) return;
+    slider.style.setProperty("--attr-min", slider.min || 0);
+    slider.style.setProperty("--attr-max", slider.max || 100);
+    slider.style.setProperty("--control-value", slider.value || 0);
+  }
+
   function baseApexOptions(yMin, yMax, tickAmount, height, wStartMs, wEndMs) {
     const c = chartThemeColors();
     return {
@@ -729,13 +860,9 @@
 
     const w30Start = nowS - 1800;
     const w24Start = Math.max(Number(tl.window_24h_start_ts || nowS - 86400), dataStartS);
-    const rawW2Start = Number(tl.window_2h_start_ts || nowS - 7200);
-    const tlogStart = tl.train_log_start_ts ? Number(tl.train_log_start_ts) : 0;
-    const w2Start = Math.max(rawW2Start, tlogStart > 0 && tlogStart < nowS ? tlogStart : rawW2Start);
 
     const gate30 = intervalsToSteps(tl.gate_intervals_24h, w30Start, nowS);
     const gate24 = intervalsToSteps(tl.gate_intervals_24h, w24Start, nowS);
-    const gate2h = intervalsToSteps(tl.gate_intervals_24h, w2Start, nowS);
 
     upsertChart(
       "gate30",
@@ -757,26 +884,167 @@
       [{ name: "Closed (1) / Open (0)", type: "line", data: gate24 }]
     );
 
-    const inbB = stepsToMs(tl.inbound_steps_2h, +1);
-    const outB = stepsToMs(tl.outbound_steps_2h, -1);
-    const arrivals = (tl.station_arrivals_2h || []).filter((a) => Number(a.ts) >= w2Start && Number(a.ts) <= nowS);
+    state.allArrivals = unpackAllArrivals(tl);
+    state.nowS = nowS;
+    state.histStartS = Number(tl.history_start_ts || dataStartS);
+    renderGraphB();
+  }
+
+  function getGraphBBounds(d) {
+    const tl = (d && d.timelines) || {};
+    const nowS = Number(tl.now_ts || (d && d.generated_ts) || Math.floor(Date.now() / 1000));
+    const dataStartS = Number(
+      tl.history_start_ts ||
+      (d && d.gate && d.gate.data_start_ts) ||
+      (nowS - 86400)
+    );
+    const spanS = Math.min(GRAPH_SPAN_S, Math.max(300, nowS - dataStartS));
+    const minEndS = dataStartS + spanS;
+    let viewEndS = nowS;
+    if (!state.graphLive && state.graphEndS !== null) {
+      if (state.graphEndS >= nowS - 15) {
+        state.graphLive = true;
+        viewEndS = nowS;
+      } else {
+        viewEndS = Math.max(minEndS, Math.min(nowS, Math.round(state.graphEndS)));
+      }
+    }
+    state.graphEndS = viewEndS;
+    const viewStartS = Math.max(dataStartS, viewEndS - GRAPH_SPAN_S);
+    return { nowS, dataStartS, minEndS, viewStartS, viewEndS, spanS };
+  }
+
+  function updateGraphBChrome(d, bounds) {
+    const { nowS, dataStartS, minEndS, viewStartS, viewEndS } = bounds;
+    const tl = (d && d.timelines) || {};
+    const tlogStart = tl.train_log_start_ts ? Number(tl.train_log_start_ts) : 0;
+
+    const rangeLabel = document.getElementById("timeline-range-label");
+    if (rangeLabel) {
+      const startTxt = fmtDayDateHm.format(new Date(viewStartS * 1000));
+      const endTxt = fmtDayDateHm.format(new Date(viewEndS * 1000));
+      const tag = state.graphLive
+        ? "Live · last 60 min"
+        : `${fmtDurShort(Math.max(0, nowS - viewEndS))} ago`;
+      rangeLabel.textContent = `${startTxt} – ${endTxt} (${tag})`;
+    }
+
+    const covNote = document.getElementById("timeline-coverage-note");
+    if (covNote) {
+      const baseText = "Amber dots (−2.5) = GTFS-R Yarraville arrivals (click dot or ID for details) · Drag chart or slider below to scroll through history";
+      if (tlogStart > 0 && viewStartS < tlogStart) {
+        covNote.textContent = `${baseText} · Boom gate & GTFS-R history from ${fmtDayDateHm.format(new Date(dataStartS * 1000))}; camera train tracking begins ${fmtDayDateHm.format(new Date(tlogStart * 1000))}.`;
+      } else {
+        covNote.textContent = baseText;
+      }
+    }
+
+    const slider = document.getElementById("timeline-slider");
+    if (slider) {
+      slider.min = String(minEndS);
+      slider.max = String(nowS);
+      slider.value = String(viewEndS);
+      slider.disabled = nowS <= minEndS;
+      slider.setAttribute(
+        "aria-valuetext",
+        `${fmtDayDateHm.format(new Date(viewStartS * 1000))} to ${fmtDayDateHm.format(new Date(viewEndS * 1000))}`
+      );
+      syncSliderCssVars(slider);
+    }
+
+    const minLbl = document.getElementById("scrubber-min-label");
+    if (minLbl) minLbl.textContent = `Earliest: ${fmtDayDateHm.format(new Date(dataStartS * 1000))}`;
+    const maxLbl = document.getElementById("scrubber-max-label");
+    if (maxLbl) maxLbl.textContent = `Now: ${fmtDayDateHm.format(new Date(nowS * 1000))}`;
+    const scStatus = document.getElementById("scrubber-status");
+    if (scStatus) {
+      scStatus.textContent = state.graphLive
+        ? "Showing latest 60 min"
+        : `Ending ${fmtDurShort(Math.max(0, nowS - viewEndS))} ago`;
+    }
+
+    const atStart = viewStartS <= dataStartS + 1;
+    const atLive = state.graphLive || viewEndS >= nowS - 1;
+    const b1w = document.getElementById("jump-back-1w");
+    const b24 = document.getElementById("jump-back-24h");
+    const b1h = document.getElementById("jump-back-1h");
+    const f1h = document.getElementById("jump-fwd-1h");
+    const f24 = document.getElementById("jump-fwd-24h");
+    const liveBtn = document.getElementById("jump-live");
+    if (b1w) b1w.disabled = atStart;
+    if (b24) b24.disabled = atStart;
+    if (b1h) b1h.disabled = atStart;
+    if (f1h) f1h.disabled = atLive;
+    if (f24) f24.disabled = atLive;
+    if (liveBtn) {
+      liveBtn.textContent = atLive ? "● Live (last 60m)" : "↩ Back to Live";
+      liveBtn.classList.toggle("btn-live-active", atLive);
+      liveBtn.classList.toggle("btn-primary", !atLive);
+    }
+  }
+
+  let graphBRaf = 0;
+  function scheduleRenderGraphB() {
+    if (graphBRaf) return;
+    graphBRaf = requestAnimationFrame(() => {
+      graphBRaf = 0;
+      renderGraphB();
+    });
+  }
+
+  function setGraphEnd(newEndS) {
+    if (!state.data) return;
+    const bounds = getGraphBBounds(state.data);
+    if (newEndS >= bounds.nowS - 15) {
+      state.graphLive = true;
+      state.graphEndS = bounds.nowS;
+    } else {
+      state.graphLive = false;
+      state.graphEndS = Math.max(bounds.minEndS, Math.min(bounds.nowS, Math.round(newEndS)));
+    }
+    scheduleRenderGraphB();
+  }
+
+  function renderGraphB() {
+    const d = state.data;
+    if (!d) return;
+    const tl = d.timelines || {};
+    const bounds = getGraphBBounds(d);
+    const { viewStartS, viewEndS } = bounds;
+    updateGraphBChrome(d, bounds);
+
+    const gateIntervals = tl.gate_intervals_history || tl.gate_intervals_24h || [];
+    const gateWin = intervalsToSteps(gateIntervals, viewStartS, viewEndS);
+    const inbB = clipStepsWindow(tl.inbound_steps_history || tl.inbound_steps_2h || [], viewStartS, viewEndS, +1);
+    const outB = clipStepsWindow(tl.outbound_steps_history || tl.outbound_steps_2h || [], viewStartS, viewEndS, -1);
+    const arrivals = state.allArrivals.filter((a) => Number(a.ts) >= viewStartS && Number(a.ts) <= viewEndS);
     state.arrivals = arrivals;
     const arrivalPts = arrivals.map((a) => [Number(a.ts) * 1000, -2.5]);
 
     const c = chartThemeColors();
-    const baseB = baseApexOptions(-3, 2, 5, 330, w2Start * 1000, nowS * 1000);
+    const baseB = baseApexOptions(-3, 2, 5, 360, viewStartS * 1000, viewEndS * 1000);
+    baseB.xaxis = {
+      ...baseB.xaxis,
+      tickAmount: 8,
+      labels: {
+        datetimeUTC: false,
+        formatter: (_val, ts) => (ts ? fmtAxisDayHm.format(new Date(ts)) : ""),
+      },
+    };
     const graphBOptions = {
       ...baseB,
       chart: {
         ...baseB.chart,
         events: {
           markerClick: (_ev, _ctx, cfg) => {
+            if (performance.now() < state.dragSuppressClickUntil) return;
             if (!cfg || cfg.seriesIndex !== 3) return;
             const xMs = cfg.w?.globals?.seriesX?.[3]?.[cfg.dataPointIndex];
             const hit = findNearestArrival(state.arrivals, xMs, 90_000);
             if (hit.idx >= 0) openTrainDialog(hit.idx);
           },
           click: (ev, ctx, cfg) => {
+            if (performance.now() < state.dragSuppressClickUntil) return;
             if (cfg && cfg.seriesIndex === 3 && cfg.dataPointIndex >= 0) {
               const xMs = ctx?.w?.globals?.seriesX?.[3]?.[cfg.dataPointIndex];
               const hit = findNearestArrival(state.arrivals, xMs, 90_000);
@@ -855,7 +1123,7 @@
         ...baseB.tooltip,
         custom: ({ series, seriesIndex, dataPointIndex, w }) => {
           const xMs = w.globals.seriesX[seriesIndex][dataPointIndex];
-          const hdr = escapeHtml(fmtDateTime.format(new Date(xMs)));
+          const hdr = escapeHtml(fmtFullDateTime.format(new Date(xMs)));
           const gVal = series[0] && series[0][dataPointIndex];
           const iVal = series[1] && series[1][dataPointIndex];
           const oVal = series[2] && series[2][dataPointIndex];
@@ -894,7 +1162,7 @@
     };
 
     upsertChart("graphB", "chart-graph-b", graphBOptions, [
-      { name: "Gate closed (0/1)", type: "area", data: gate2h },
+      { name: "Gate closed (0/1)", type: "area", data: gateWin },
       { name: "Inbound (+1/+2)", type: "line", data: inbB },
       { name: "Outbound (−1/−2)", type: "line", data: outB },
       { name: "Yarraville arrival (feed)", type: "line", data: arrivalPts },
@@ -959,6 +1227,89 @@
       document.getElementById("train-next-btn").addEventListener("click", () => {
         if (state.selectedArrivalIdx < state.arrivals.length - 1) openTrainDialog(state.selectedArrivalIdx + 1);
       });
+    }
+
+    // Timeline navigation buttons + range slider + drag/wheel panning
+    const bindJump = (id, deltaS) => {
+      const btn = document.getElementById(id);
+      if (btn) btn.addEventListener("click", () => {
+        if (!state.data) return;
+        const b = getGraphBBounds(state.data);
+        setGraphEnd(b.viewEndS + deltaS);
+      });
+    };
+    bindJump("jump-back-1w", -7 * 86400);
+    bindJump("jump-back-24h", -86400);
+    bindJump("jump-back-1h", -3600);
+    bindJump("jump-fwd-1h", +3600);
+    bindJump("jump-fwd-24h", +86400);
+
+    const liveBtn = document.getElementById("jump-live");
+    if (liveBtn) liveBtn.addEventListener("click", () => {
+      state.graphLive = true;
+      if (state.data) state.graphEndS = getGraphBBounds(state.data).nowS;
+      scheduleRenderGraphB();
+    });
+
+    const slider = document.getElementById("timeline-slider");
+    if (slider) {
+      syncSliderCssVars(slider);
+      slider.addEventListener("input", () => {
+        syncSliderCssVars(slider);
+        setGraphEnd(Number(slider.value));
+      });
+    }
+
+    const graphHost = document.getElementById("chart-graph-b");
+    if (graphHost) {
+      let dragActive = false;
+      let dragging = false;
+      let dragStartX = 0;
+      let dragStartEndS = 0;
+      let dragPlotW = 1;
+
+      graphHost.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0 || !state.data) return;
+        const grid = graphHost.querySelector(".apexcharts-grid");
+        dragPlotW = grid ? Math.max(120, grid.getBoundingClientRect().width) : Math.max(120, graphHost.clientWidth);
+        dragActive = true;
+        dragging = false;
+        dragStartX = ev.clientX;
+        dragStartEndS = getGraphBBounds(state.data).viewEndS;
+      });
+      window.addEventListener("pointermove", (ev) => {
+        if (!dragActive || !state.data) return;
+        const dx = ev.clientX - dragStartX;
+        if (!dragging && Math.abs(dx) < 6) return;
+        dragging = true;
+        graphHost.classList.add("is-dragging");
+        state.dragSuppressClickUntil = performance.now() + 250;
+        const shiftS = (dx / dragPlotW) * GRAPH_SPAN_S;
+        setGraphEnd(dragStartEndS - shiftS);
+      });
+      const endDrag = () => {
+        if (!dragActive) return;
+        dragActive = false;
+        if (dragging) {
+          dragging = false;
+          graphHost.classList.remove("is-dragging");
+          state.dragSuppressClickUntil = performance.now() + 250;
+        }
+      };
+      window.addEventListener("pointerup", endDrag);
+      window.addEventListener("pointercancel", endDrag);
+
+      graphHost.addEventListener("wheel", (ev) => {
+        if (!state.data) return;
+        const horiz = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) || ev.shiftKey;
+        if (!horiz) return;
+        ev.preventDefault();
+        const deltaPx = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY;
+        const grid = graphHost.querySelector(".apexcharts-grid");
+        const plotW = grid ? Math.max(120, grid.getBoundingClientRect().width) : Math.max(120, graphHost.clientWidth);
+        const shiftS = (deltaPx / plotW) * GRAPH_SPAN_S * 0.8;
+        setGraphEnd(getGraphBBounds(state.data).viewEndS + shiftS);
+      }, { passive: false });
     }
 
     fetchFeed(false);

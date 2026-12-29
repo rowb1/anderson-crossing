@@ -216,12 +216,47 @@
           <strong>Station vs crossing geometry:</strong> The track camera views <strong>Yarraville Station Platforms 1 &amp; 2</strong> (immediately north of Anderson St), while the boom-gate sensor is on <strong>Anderson St road</strong> (south of the platforms). <strong>Outbound (−1/−2)</strong> trains pass the platforms <em>before and during</em> gate closure; <strong>Inbound (+1/+2)</strong> trains cross Anderson St <em>first</em> (while gates are closed) and remain visible at Platform 1 <em>after</em> the gates lift behind them. Amber dots at <strong>−2.5</strong> mark <strong>Yarraville Station arrivals from the GTFS-R feed</strong> — hover or click any dot (or its train ID) for details.
         </p>
 
-        <article class="card chart-card">
-          <div class="card-head">
-            <h3>Boom gate state vs trains as detected by camera</h3>
-            <span class="meta-text">Amber dots (−2.5) = GTFS-R Yarraville arrivals · click for details</span>
+        <article class="card chart-card card-full-bleed" aria-labelledby="graph-b-heading">
+          <div class="card-head graph-b-head">
+            <div>
+              <h3 id="graph-b-heading">Boom gate state vs trains as detected by camera</h3>
+              <p id="timeline-range-label" class="timeline-range-label tabular">Loading 60-minute window…</p>
+            </div>
+            <div class="timeline-toolbar" role="group" aria-label="Timeline navigation controls">
+              <button id="jump-back-1w" class="btn btn-sm" type="button" title="Jump back 1 week (or to earliest data)">⏮ −1 week</button>
+              <button id="jump-back-24h" class="btn btn-sm" type="button" title="Jump back 24 hours">−24 hrs</button>
+              <button id="jump-back-1h" class="btn btn-sm" type="button" title="Step back 1 hour">◀ −1 hr</button>
+              <button id="jump-fwd-1h" class="btn btn-sm" type="button" title="Step forward 1 hour">+1 hr ▶</button>
+              <button id="jump-fwd-24h" class="btn btn-sm" type="button" title="Jump forward 24 hours">+24 hrs</button>
+              <button id="jump-live" class="btn btn-sm btn-primary" type="button" title="Return to live last 60 minutes">● Live (last 60m)</button>
+            </div>
           </div>
+
+          <div id="timeline-coverage-note" class="timeline-coverage-note meta-text">
+            Amber dots (−2.5) = GTFS-R Yarraville arrivals (click dot or ID for details) · Drag chart or slider below to scroll through history
+          </div>
+
           <div id="chart-graph-b" class="apex-host apex-host-tall"></div>
+
+          <div class="timeline-scrubber">
+            <div class="scrubber-labels">
+              <label for="timeline-slider" class="scrubber-title">Scroll history (60-min window)</label>
+              <span id="scrubber-status" class="meta-text tabular"></span>
+            </div>
+            <input
+              type="range"
+              id="timeline-slider"
+              class="timeline-range"
+              min="0"
+              max="100"
+              step="60"
+              value="100"
+            >
+            <div class="scrubber-bounds meta-text tabular">
+              <span id="scrubber-min-label">—</span>
+              <span id="scrubber-max-label">—</span>
+            </div>
+          </div>
         </article>
       </section>
     </main>

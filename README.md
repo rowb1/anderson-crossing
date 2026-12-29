@@ -1,12 +1,13 @@
 # Anderson St Level Crossing — Public Dashboard
 
-- **Version:** 1.5
+- **Version:** 1.6
 - **Last Updated:** 2026-12-29
 
 ## Version History
 
 | Version | Date | Changes |
 | :--- | :--- | :--- |
+| 1.6 | 2026-12-29 | Made `Boom gate state vs trains as detected by camera` full-bleed across the viewport, defaulted to a 60-minute (`now() - 60m`) window, added horizontal scrolling (accessible range slider, chart drag-to-pan, horizontal/`Shift+wheel`), quick-jump buttons (`−1 week`, `−24 hrs`, `−1 hr`, `+1 hr`, `+24 hrs`, `Live`), day/date/time formatting across range label/axis/tooltips/dialog, and compact 7-day + 1 h history backed by `public_publisher.py` back to `boom1` field start (`2026-12-28 12:00 AEDT`). |
 | 1.5 | 2026-12-29 | Removed Graph A, renamed Graph B to `Boom gate state vs trains as detected by camera`, and added `-2.5` amber GTFS-R Yarraville Station arrival dots with Train ID labels, hover tooltips, and a light-dismiss click pop-up dialog (`<dialog closedby="any">`). |
 | 1.4 | 2026-12-29 | Added `train_log_start_ts` Graph A/B window clamping after Option A scrub of `05:38–12:07:40 AEDT` corrupt camera/efficiency rows, and unified `Closures today` KPI with physical `boom1` closures. |
 | 1.3 | 2026-12-29 | Added Station-vs-Crossing geometry explanation above Graph A/B (Outbound visible before/during closure; Inbound visible at Platform 1 after gates lift), paired with `orinbot1` `< 1.5 s` live-edge RTSP drain and cross-track direction gating. |
@@ -30,6 +31,6 @@ Read-only public status and analytics webpage for the **Anderson St Level Crossi
    - Live animated 90° boom-gate SVG and ticking state duration counter
    - Today's closure and gate-efficiency KPIs
    - ISO week selector with Down-Time Totals table and three weekly bar charts
-   - Stepped ApexCharts timelines (30 min & 24 h gate state, plus 2 h Graph A & Graph B trains vs gate)
+   - Stepped ApexCharts timelines (30 min & 24 h gate state, plus a full-width 60-minute scrollable `Boom gate state vs trains as detected by camera` timeline with `−1 week` / `−24 hrs` / `−1 hr` / `Live` jumps, day/date/time labels, and historical `boom1` + GTFS-R feed data back to `2026-12-28 12:00 AEDT`)
 
 All times are displayed in `Australia/Melbourne`.
