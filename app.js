@@ -44,6 +44,8 @@
     lastFetchMs: 0,
     charts: {},
     inFlight: false,
+    arrivals: [],
+    selectedArrivalIdx: -1,
   };
 
   function el(tag, attrs = {}, children = []) {
@@ -661,6 +663,65 @@
     }
   }
 
+  function escapeHtml(v) {
+    return String(v ?? "").replace(/[&<>"']/g, (ch) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;",
+    }[ch]));
+  }
+
+  function findNearestArrival(arrivals, tsMs, maxDiffMs = 45_000) {
+    if (!arrivals || !arrivals.length || !Number.isFinite(tsMs)) return { idx: -1, item: null };
+    let bestIdx = -1;
+    let bestDiff = Infinity;
+    for (let i = 0; i < arrivals.length; i++) {
+      const diff = Math.abs(Number(arrivals[i].ts) * 1000 - tsMs);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestIdx = i;
+      }
+    }
+    return bestDiff <= maxDiffMs ? { idx: bestIdx, item: arrivals[bestIdx] } : { idx: -1, item: null };
+  }
+
+  function openTrainDialog(idx) {
+    const dlg = document.getElementById("train-dialog");
+    const arr = state.arrivals || [];
+    if (!dlg || idx < 0 || idx >= arr.length) return;
+    state.selectedArrivalIdx = idx;
+    const a = arr[idx];
+
+    document.getElementById("train-dialog-title").textContent = `Train ${a.train_id}`;
+    const badge = document.getElementById("train-dialog-badge");
+    badge.className = `pill ${a.direction === "citybound" ? "pill-live" : "pill-loading"}`;
+    badge.textContent = `${a.line} · ${a.direction}`;
+
+    const body = document.getElementById("train-dialog-body");
+    clear(body);
+    const rows = [
+      ["Train ID (lead car)", a.train_id],
+      ["Destination", a.destination],
+      ["Yarraville arrival", a.time],
+      ["Stopping pattern", a.stopped ? "Stopped at Yarraville" : "Non-stop in feed"],
+      ["Approach / min speed", (a.approach_speed_kmh != null || a.min_speed_kmh != null)
+        ? `${a.approach_speed_kmh ?? "—"} / ${a.min_speed_kmh ?? "—"} km/h`
+        : "—"],
+      ["Closest GPS distance", a.min_dist_m != null ? `${a.min_dist_m} m` : "—"],
+      ["Car consist", a.consist || "—"],
+      ["500 m zone entry", a.zone_enter_time ? `${a.zone_enter_time} (${a.zone_seconds ?? 0} s)` : "—"],
+      ["Bearing", a.bearing_deg != null ? `${a.bearing_deg}°` : "—"],
+      ["GTFS-R Trip ID", a.trip_id || "—"],
+    ];
+    for (const [k, v] of rows) {
+      body.appendChild(el("dt", { text: k }));
+      body.appendChild(el("dd", { text: String(v) }));
+    }
+
+    document.getElementById("train-dialog-pos").textContent = `${idx + 1} / ${arr.length}`;
+    document.getElementById("train-prev-btn").disabled = idx <= 0;
+    document.getElementById("train-next-btn").disabled = idx >= arr.length - 1;
+    if (!dlg.open) dlg.showModal();
+  }
+
   function renderTimelines(d) {
     const tl = d.timelines || {};
     const nowS = Number(tl.now_ts || d.generated_ts);
@@ -696,41 +757,148 @@
       [{ name: "Closed (1) / Open (0)", type: "line", data: gate24 }]
     );
 
-    const inbA = stepsToMs(tl.inbound_steps_2h, +1);
-    const outA = stepsToMs(tl.outbound_steps_2h, +1);
+    const inbB = stepsToMs(tl.inbound_steps_2h, +1);
     const outB = stepsToMs(tl.outbound_steps_2h, -1);
+    const arrivals = (tl.station_arrivals_2h || []).filter((a) => Number(a.ts) >= w2Start && Number(a.ts) <= nowS);
+    state.arrivals = arrivals;
+    const arrivalPts = arrivals.map((a) => [Number(a.ts) * 1000, -2.5]);
 
-    const fillOpts = { type: ["solid", "solid", "solid"], opacity: [0.25, 1, 1] };
-
-    upsertChart(
-      "graphA",
-      "chart-graph-a",
-      {
-        ...baseApexOptions(0, 2, 2, 250, w2Start * 1000, nowS * 1000),
-        colors: ["#e53935", "#2ecc71", "#2196f3"],
-        fill: fillOpts,
+    const c = chartThemeColors();
+    const baseB = baseApexOptions(-3, 2, 5, 330, w2Start * 1000, nowS * 1000);
+    const graphBOptions = {
+      ...baseB,
+      chart: {
+        ...baseB.chart,
+        events: {
+          markerClick: (_ev, _ctx, cfg) => {
+            if (!cfg || cfg.seriesIndex !== 3) return;
+            const xMs = cfg.w?.globals?.seriesX?.[3]?.[cfg.dataPointIndex];
+            const hit = findNearestArrival(state.arrivals, xMs, 90_000);
+            if (hit.idx >= 0) openTrainDialog(hit.idx);
+          },
+          click: (ev, ctx, cfg) => {
+            if (cfg && cfg.seriesIndex === 3 && cfg.dataPointIndex >= 0) {
+              const xMs = ctx?.w?.globals?.seriesX?.[3]?.[cfg.dataPointIndex];
+              const hit = findNearestArrival(state.arrivals, xMs, 90_000);
+              if (hit.idx >= 0) {
+                openTrainDialog(hit.idx);
+                return;
+              }
+            }
+            // Also support clicking the train ID label slightly above the dot.
+            if (!ev || !ctx || !ctx.w || !ctx.w.globals) return;
+            const g = ctx.w.globals;
+            const hostEl = document.getElementById("chart-graph-b");
+            if (!hostEl) return;
+            const inner = hostEl.querySelector(".apexcharts-grid");
+            if (!inner) return;
+            const rect = inner.getBoundingClientRect();
+            const relX = ev.clientX - rect.left;
+            if (relX < -10 || relX > rect.width + 10) return;
+            const xFrac = Math.min(1, Math.max(0, relX / Math.max(1, rect.width)));
+            const clickedMs = g.minX + xFrac * (g.maxX - g.minX);
+            const yRel = (ev.clientY - rect.top) / Math.max(1, rect.height);
+            if (yRel < 0.72) return; // only bottom lane near -2.5
+            const hit = findNearestArrival(state.arrivals, clickedMs, 150_000);
+            if (hit.idx >= 0) openTrainDialog(hit.idx);
+          },
+        },
       },
-      [
-        { name: "Gate closed (0/1)", type: "area", data: gate2h },
-        { name: "Inbound (0/1/2)", type: "line", data: inbA },
-        { name: "Outbound (0/1/2)", type: "line", data: outA },
-      ]
-    );
-
-    upsertChart(
-      "graphB",
-      "chart-graph-b",
-      {
-        ...baseApexOptions(-2, 2, 4, 270, w2Start * 1000, nowS * 1000),
-        colors: ["#e53935", "#2ecc71", "#2196f3"],
-        fill: fillOpts,
+      colors: ["#e53935", "#2ecc71", "#2196f3", "#ffb300"],
+      stroke: {
+        curve: ["stepline", "stepline", "stepline", "straight"],
+        width: [2, 2, 2, 0],
       },
-      [
-        { name: "Gate closed (0/1)", type: "area", data: gate2h },
-        { name: "Inbound (+1/+2)", type: "line", data: inbA },
-        { name: "Outbound (−1/−2)", type: "line", data: outB },
-      ]
-    );
+      fill: {
+        type: ["solid", "solid", "solid", "solid"],
+        opacity: [0.25, 1, 1, 1],
+      },
+      markers: {
+        size: [0, 0, 0, 7],
+        strokeWidth: 1.5,
+        strokeColors: c.mode === "light" ? "#ffffff" : "#181f29",
+        hover: { size: 10 },
+      },
+      annotations: {
+        yaxis: [
+          {
+            y: -2.5,
+            borderColor: "rgba(255, 179, 0, 0.35)",
+            strokeDashArray: 4,
+          },
+        ],
+      },
+      dataLabels: {
+        enabled: true,
+        enabledOnSeries: [3],
+        offsetY: -9,
+        style: {
+          fontSize: "10px",
+          fontWeight: 700,
+          colors: ["#ffb300"],
+        },
+        background: {
+          enabled: true,
+          foreColor: "#11161d",
+          padding: 2,
+          borderRadius: 3,
+          borderWidth: 0,
+          opacity: 0.9,
+        },
+        formatter: (_val, opts) => {
+          const xMs = opts.w?.globals?.seriesX?.[opts.seriesIndex]?.[opts.dataPointIndex];
+          const hit = findNearestArrival(state.arrivals, xMs, 90_000);
+          return hit.item ? hit.item.train_id : "";
+        },
+      },
+      tooltip: {
+        ...baseB.tooltip,
+        custom: ({ series, seriesIndex, dataPointIndex, w }) => {
+          const xMs = w.globals.seriesX[seriesIndex][dataPointIndex];
+          const hdr = escapeHtml(fmtDateTime.format(new Date(xMs)));
+          const gVal = series[0] && series[0][dataPointIndex];
+          const iVal = series[1] && series[1][dataPointIndex];
+          const oVal = series[2] && series[2][dataPointIndex];
+
+          const hit = findNearestArrival(
+            state.arrivals,
+            xMs,
+            seriesIndex === 3 ? 90_000 : 30_000
+          );
+          let html = `<div style="padding:8px 10px;background:rgba(16,21,29,0.96);color:#f5f7fa;border:1px solid rgba(255,255,255,0.18);border-radius:8px;font-size:12px;max-width:290px;">`;
+          html += `<div style="font-weight:700;margin-bottom:4px;opacity:0.9;">${hdr}</div>`;
+          if (seriesIndex !== 3) {
+            if (gVal != null) html += `<div><span style="color:#e53935;">●</span> Gate closed: <b>${Math.round(gVal)}</b></div>`;
+            if (iVal != null) html += `<div><span style="color:#2ecc71;">●</span> Inbound: <b>${Math.round(iVal)}</b></div>`;
+            if (oVal != null) html += `<div><span style="color:#2196f3;">●</span> Outbound: <b>${Math.round(oVal)}</b></div>`;
+          }
+          if (hit.item) {
+            const a = hit.item;
+            html += `<div class="apex-train-tip">`;
+            html += `<div class="apex-train-tip-title">● Train ${escapeHtml(a.train_id)} (${escapeHtml(a.line)})</div>`;
+            html += `<div>${escapeHtml(a.direction)} → ${escapeHtml(a.destination)}</div>`;
+            html += `<div>Arrived: <b>${escapeHtml(a.time)}</b> · ${a.stopped ? "Stopped at Yarraville" : "Non-stop in feed"}</div>`;
+            if (a.approach_speed_kmh != null || a.min_speed_kmh != null) {
+              html += `<div>Speed: ${escapeHtml(a.approach_speed_kmh ?? "—")} / ${escapeHtml(a.min_speed_kmh ?? "—")} km/h</div>`;
+            }
+            if (a.min_dist_m != null) html += `<div>Closest GPS fix: ${escapeHtml(a.min_dist_m)} m</div>`;
+            if (a.consist) html += `<div>Consist: ${escapeHtml(a.consist)}</div>`;
+            if (a.trip_id) html += `<div style="opacity:0.75;">Trip: ${escapeHtml(a.trip_id)}</div>`;
+            html += `<div class="apex-train-tip-hint">Click dot to open pop-up</div>`;
+            html += `</div>`;
+          }
+          html += `</div>`;
+          return html;
+        },
+      },
+    };
+
+    upsertChart("graphB", "chart-graph-b", graphBOptions, [
+      { name: "Gate closed (0/1)", type: "area", data: gate2h },
+      { name: "Inbound (+1/+2)", type: "line", data: inbB },
+      { name: "Outbound (−1/−2)", type: "line", data: outB },
+      { name: "Yarraville arrival (feed)", type: "line", data: arrivalPts },
+    ]);
   }
 
   function renderAll() {
@@ -772,6 +940,26 @@
         fetchFeed(false);
       }
     });
+
+    // Train feed dialog navigation + light-dismiss fallback for browsers without closedby
+    const dlg = document.getElementById("train-dialog");
+    if (dlg) {
+      if (!("closedBy" in HTMLDialogElement.prototype)) {
+        const outside = (e) => {
+          const r = dlg.getBoundingClientRect();
+          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        };
+        let pressedOutside = false;
+        dlg.addEventListener("pointerdown", (e) => { pressedOutside = outside(e); });
+        dlg.addEventListener("pointerup", (e) => { if (pressedOutside && outside(e)) dlg.close(); });
+      }
+      document.getElementById("train-prev-btn").addEventListener("click", () => {
+        if (state.selectedArrivalIdx > 0) openTrainDialog(state.selectedArrivalIdx - 1);
+      });
+      document.getElementById("train-next-btn").addEventListener("click", () => {
+        if (state.selectedArrivalIdx < state.arrivals.length - 1) openTrainDialog(state.selectedArrivalIdx + 1);
+      });
+    }
 
     fetchFeed(false);
     setInterval(() => {

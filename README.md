@@ -1,12 +1,13 @@
 # Anderson St Level Crossing — Public Dashboard
 
-- **Version:** 1.4
+- **Version:** 1.5
 - **Last Updated:** 2026-12-29
 
 ## Version History
 
 | Version | Date | Changes |
 | :--- | :--- | :--- |
+| 1.5 | 2026-12-29 | Removed Graph A, renamed Graph B to `Boom gate state vs trains as detected by camera`, and added `-2.5` amber GTFS-R Yarraville Station arrival dots with Train ID labels, hover tooltips, and a light-dismiss click pop-up dialog (`<dialog closedby="any">`). |
 | 1.4 | 2026-12-29 | Added `train_log_start_ts` Graph A/B window clamping after Option A scrub of `05:38–12:07:40 AEDT` corrupt camera/efficiency rows, and unified `Closures today` KPI with physical `boom1` closures. |
 | 1.3 | 2026-12-29 | Added Station-vs-Crossing geometry explanation above Graph A/B (Outbound visible before/during closure; Inbound visible at Platform 1 after gates lift), paired with `orinbot1` `< 1.5 s` live-edge RTSP drain and cross-track direction gating. |
 | 1.2 | 2026-12-29 | Backed 2 h Graph A/B timelines by persistent `train_state_log` in `trains.db` (survives restarts, matches HA-NUC), and tightened Graph A/B Y-axes (`0..2`, `-2..2`) so step lines align cleanly with gridlines. |
