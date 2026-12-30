@@ -170,6 +170,12 @@ body {
   border-color: color-mix(in srgb, var(--accent-warn) 45%, transparent);
 }
 
+.pill-interregnum {
+  color: var(--accent-warn);
+  background: color-mix(in srgb, var(--accent-warn) 14%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent-warn) 50%, transparent);
+}
+
 .pill-loading {
   color: var(--muted);
 }
@@ -321,6 +327,11 @@ body {
 
 .gate-arm.is-closed {
   transform: rotate(0deg);
+}
+
+.gate-arm.is-offline {
+  opacity: 0.38;
+  stroke-dasharray: 6 4;
 }
 
 @media (prefers-reduced-motion: reduce) {

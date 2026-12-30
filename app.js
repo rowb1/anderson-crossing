@@ -315,9 +315,13 @@
     staleBanner.hidden = !isStale;
 
     const pill = document.getElementById("status-pill");
+    const isInterregnum = Boolean(d.gate && (d.gate.state === "interregnum" || d.gate.gate_active === false));
     if (isStale) {
       pill.className = "pill pill-stale";
       pill.textContent = "Stale feed";
+    } else if (isInterregnum) {
+      pill.className = "pill pill-interregnum";
+      pill.textContent = `${d.gate.epoch_id || "Interregnum"} · Camera/Feed Live`;
     } else if (d.gate && d.gate.state === "closed") {
       pill.className = "pill pill-closed";
       pill.textContent = "Gate closed";
@@ -331,7 +335,10 @@
     const durVal = document.getElementById("gate-duration-value");
     if (d.gate && d.gate.since_ts) {
       const elapsed = Math.max(0, nowS - Number(d.gate.since_ts));
-      if (d.gate.state === "closed") {
+      if (isInterregnum) {
+        durLabel.textContent = `In ${d.gate.epoch_id || "interregnum"} for`;
+        durVal.textContent = fmtDurShort(elapsed);
+      } else if (d.gate.state === "closed") {
         durLabel.textContent = "Down for (m:ss)";
         durVal.textContent = fmtMmSs(elapsed);
       } else {
@@ -345,23 +352,36 @@
 
   function renderGateHero(d) {
     const g = d.gate || {};
+    const isInterregnum = g.state === "interregnum" || g.gate_active === false;
     const isOpen = g.state !== "closed";
-    const color = isOpen ? "#4caf50" : "#e53935";
     const arm = document.getElementById("gate-arm");
     const lamp = document.getElementById("gate-lamp");
     const label = document.getElementById("gate-label");
     const sublabel = document.getElementById("gate-sublabel");
 
-    arm.classList.toggle("is-closed", !isOpen);
-    lamp.setAttribute("fill", color);
-    label.setAttribute("fill", color);
-    label.textContent = g.state === "unknown" ? "UNKNOWN" : (isOpen ? "OPEN" : "CLOSED");
-    sublabel.textContent = isOpen ? "ARM RAISED 90°" : "ARM ACROSS ROAD";
+    if (isInterregnum) {
+      arm.classList.remove("is-closed");
+      arm.classList.add("is-offline");
+      lamp.setAttribute("fill", "#ffb300");
+      label.setAttribute("fill", "#ffb300");
+      label.textContent = "SENSOR OFFLINE";
+      sublabel.textContent = `${String(g.epoch_id || "INTERREGNUM 1").toUpperCase()} · GATE STATS PAUSED`;
+    } else {
+      const color = isOpen ? "#4caf50" : "#e53935";
+      arm.classList.remove("is-offline");
+      arm.classList.toggle("is-closed", !isOpen);
+      lamp.setAttribute("fill", color);
+      label.setAttribute("fill", color);
+      label.textContent = g.state === "unknown" ? "UNKNOWN" : (isOpen ? "OPEN" : "CLOSED");
+      sublabel.textContent = isOpen ? "ARM RAISED 90°" : "ARM ACROSS ROAD";
+    }
 
     const downToday = fmtMinText(d.today && d.today.daily_24h);
     document.getElementById("gate-down-today").textContent = downToday.main;
     document.getElementById("gate-last-packet").textContent = g.last_packet_ts
-      ? fmtTime.format(new Date(g.last_packet_ts * 1000))
+      ? (isInterregnum
+          ? fmtAxisDayHm.format(new Date(g.last_packet_ts * 1000))
+          : fmtTime.format(new Date(g.last_packet_ts * 1000)))
       : "—";
   }
 
@@ -426,6 +446,7 @@
         minSafeS: r[5] === null || r[5] === undefined ? null : Number(r[5]),
         excessS: r[6] === null || r[6] === undefined ? null : Number(r[6]),
         dwellS: r[7] === null || r[7] === undefined ? null : Number(r[7]),
+        epochId: r[8] || null,
       }));
     }
     const ivs = (d.timelines && (d.timelines.gate_intervals_history || d.timelines.gate_intervals_24h)) || [];
@@ -438,7 +459,37 @@
       minSafeS: null,
       excessS: null,
       dwellS: null,
+      epochId: null,
     }));
+  }
+
+  function syncPeriodEpochOptions(d) {
+    const sel = document.getElementById("period-select");
+    if (!sel) return;
+    const gateEps = (d.epochs || []).filter((e) => e && e.gate_active);
+    const desired = gateEps.map((e) => {
+      const sDate = fmtDayDate.format(new Date(Number(e.start_ts) * 1000)).replace(/,\s*\d{4}$/, "");
+      const eDate = e.end_ts
+        ? fmtDayDate.format(new Date(Number(e.end_ts) * 1000)).replace(/,\s*\d{4}$/, "")
+        : "live";
+      return {
+        value: `epoch:${e.epoch_id}`,
+        text: `${e.label || e.epoch_id} (${sDate} – ${eDate})`,
+      };
+    });
+    // Remove stale dynamic epoch options
+    Array.from(sel.querySelectorAll("option[data-epoch-opt='1']")).forEach((o) => o.remove());
+    const allOpt = sel.querySelector("option[value='all']");
+    for (const item of desired) {
+      const opt = el("option", { value: item.value, text: item.text, "data-epoch-opt": "1" });
+      if (state.selectedPeriod === item.value) opt.selected = true;
+      if (allOpt) sel.insertBefore(opt, allOpt);
+      else sel.appendChild(opt);
+    }
+    if (state.selectedPeriod.startsWith("epoch:") && !desired.some((i) => i.value === state.selectedPeriod)) {
+      state.selectedPeriod = "today";
+      sel.value = "today";
+    }
   }
 
   function computeWindowClosureSummary(closures, wStartS, wEndS) {
@@ -608,8 +659,23 @@
     let downLabel = "Time down today";
     let downSub = "12am–12am local";
     let isToday = true;
+    let epObj = null;
 
-    if (period === "24h") {
+    if (period.startsWith("epoch:")) {
+      const wantId = period.slice(6);
+      epObj = (d.epochs || []).find((ep) => ep.epoch_id === wantId) || null;
+    }
+
+    if (epObj) {
+      pStartS = Number(epObj.start_ts);
+      pEndS = epObj.end_ts ? Number(epObj.end_ts) : nowS;
+      titleText = `Gate Data — ${epObj.label || epObj.epoch_id} (${epObj.epoch_id})`;
+      dateSub = `${fmtDayDateHm.format(new Date(pStartS * 1000))} – ${epObj.end_ts ? fmtDayDateHm.format(new Date(pEndS * 1000)) : "live"}`;
+      closuresLabel = `Closures (${epObj.epoch_id})`;
+      downLabel = `Time down (${epObj.epoch_id})`;
+      downSub = `${fmtDurShort(Math.max(0, pEndS - pStartS))} active span`;
+      isToday = false;
+    } else if (period === "24h") {
       pStartS = nowS - 86400;
       pEndS = nowS;
       titleText = "Gate Data — Last 24 Hours";
@@ -639,7 +705,7 @@
     } else if (period === "all") {
       pStartS = dataStartS;
       pEndS = nowS;
-      titleText = "Gate Data — All Available Data";
+      titleText = "Gate Data — All Battery Epochs";
       dateSub = `${fmtDayDateHm.format(new Date(pStartS * 1000))} – ${fmtDayDateHm.format(new Date(pEndS * 1000))}`;
       closuresLabel = "Total closures";
       downLabel = "Total time down";
@@ -662,27 +728,37 @@
     document.getElementById("kpi-down-label").textContent = downLabel;
     document.getElementById("kpi-down-sub").textContent = downSub;
 
-    // Partial-day cutoff notice (auto-hides permanently once full calendar day exists)
+    // Partial-day / interregnum notice
     const noteEl = document.getElementById("partial-day-note");
+    const curEp = d.current_epoch || null;
     if (noteEl) {
-      if (isToday) {
-        if (dataStartS > todayStartS) {
-          noteEl.textContent = `Note: Today's stats are not for a full day — they cover data only since the ${fmtTimeTz.format(new Date(dataStartS * 1000))} cutoff (${fmtDayDate.format(new Date(dataStartS * 1000))}).`;
-          noteEl.hidden = false;
-        } else {
-          noteEl.hidden = true;
+      const notes = [];
+      if (!epObj && curEp && curEp.gate_active === false && pEndS >= Number(curEp.start_ts)) {
+        const lastEnd = (d.gate && d.gate.last_active_end_ts) || (d.gate && d.gate.last_packet_ts);
+        notes.push(
+          `Active phase: ${curEp.epoch_id} (since ${fmtFullDateTime.format(new Date(Number(curEp.start_ts) * 1000))} — gate sensor offline for battery/upgrade; camera & GTFS-R feed remain live). Gate-down statistics cover active battery epochs only${lastEnd ? ` (ended ${fmtTimeTz.format(new Date(Number(lastEnd) * 1000))})` : ""}.`
+        );
+      }
+      if (!epObj) {
+        if (isToday && dataStartS > todayStartS) {
+          notes.push(`Today's stats cover data only since the ${fmtTimeTz.format(new Date(dataStartS * 1000))} cutoff (${fmtDayDate.format(new Date(dataStartS * 1000))}).`);
+        } else if (!isToday && pStartS < dataStartS) {
+          const coveredS = Math.max(0, Math.min(pEndS, nowS) - dataStartS);
+          notes.push(`Dataset starts ${fmtFullDateTime.format(new Date(dataStartS * 1000))} — statistics below reflect the ${fmtDurShort(coveredS)} of recorded data within this period.`);
         }
-      } else if (pStartS < dataStartS) {
-        const coveredS = Math.max(0, Math.min(pEndS, nowS) - dataStartS);
-        noteEl.textContent = `Note: Dataset starts ${fmtFullDateTime.format(new Date(dataStartS * 1000))} — statistics below reflect the ${fmtDurShort(coveredS)} of recorded data within this period.`;
+      }
+      if (notes.length) {
+        noteEl.textContent = notes.join(" ");
         noteEl.hidden = false;
       } else {
         noteEl.hidden = true;
       }
     }
 
-    const cls = state.closures || [];
-    const endBound = (period === "all" || isToday) ? pEndS + 1 : pEndS;
+    const cls = epObj
+      ? (state.closures || []).filter((c) => (c.epochId ? c.epochId === epObj.epoch_id : (c.td >= pStartS && c.td <= pEndS)))
+      : (state.closures || []);
+    const endBound = (epObj || period === "all" || isToday) ? pEndS + 1 : pEndS;
     const sum = computeWindowClosureSummary(cls, pStartS, endBound);
     let downSec = 0;
     for (const c of cls) {
@@ -825,10 +901,10 @@
       "24h": "Last 24h",
       "7d": "Last 7d",
       "30d": "Last 30d",
-      all: "All available",
+      all: "All battery epochs",
       custom: "Custom period",
     };
-    renderHeroHistogram(cls, pStartS, endBound, periodTagMap[period] || "Today");
+    renderHeroHistogram(cls, pStartS, endBound, epObj ? (epObj.label || epObj.epoch_id) : (periodTagMap[period] || "Today"));
   }
 
   function renderWeekSelector(d) {
@@ -850,7 +926,10 @@
     const wkKey = (week && week.week_key) || "";
     const genStr = fmtTime.format(new Date(d.generated_ts * 1000));
 
-    document.getElementById("totals-meta").textContent = `${week.week_label} · updated ${genStr}`;
+    const epSuffix = (d.current_epoch && d.current_epoch.gate_active === false)
+      ? ` · ${d.current_epoch.epoch_id} active (gate stats paused)`
+      : "";
+    document.getElementById("totals-meta").textContent = `${week.week_label} · updated ${genStr}${epSuffix}`;
     document.getElementById("week-col-header").textContent = `Week Total (${wkKey})`;
 
     const table = document.querySelector(".totals-table");
@@ -1118,7 +1197,35 @@
     });
   }
 
-  function intervalsToSteps(intervals, wStartS, wEndS) {
+  function intervalsToSteps(intervals, wStartS, wEndS, activeWindows = null) {
+    // If activeWindows ([[start, end, epoch_id], ...]) are provided, emit null outside
+    // active battery epochs so interregnums show as unmonitored gaps rather than flat 0.
+    if (Array.isArray(activeWindows) && activeWindows.length) {
+      const wins = activeWindows
+        .map(([a, b]) => [Math.max(wStartS, Number(a)), Math.min(wEndS, Number(b))])
+        .filter(([a, b]) => b > a)
+        .sort((x, y) => x[0] - y[0]);
+      if (!wins.length) {
+        return [[wStartS * 1000, null], [wEndS * 1000, null]];
+      }
+      const pts = [];
+      let cursor = wStartS;
+      for (const [ws, we] of wins) {
+        if (ws > cursor) {
+          pts.push([cursor * 1000, null]);
+          if (ws - 1 > cursor) pts.push([(ws - 1) * 1000, null]);
+        }
+        const sub = intervalsToSteps(intervals, ws, we, null);
+        for (const p of sub) pts.push(p);
+        cursor = we;
+      }
+      if (cursor < wEndS) {
+        pts.push([(cursor + 1) * 1000, null]);
+        pts.push([wEndS * 1000, null]);
+      }
+      return pts;
+    }
+
     const pts = [];
     const clipped = (intervals || [])
       .map(([a, b]) => [Math.max(wStartS, Number(a)), Math.min(wEndS, Number(b))])
@@ -1297,6 +1404,7 @@
         theme: options.theme,
         chart: { foreColor: options.chart.foreColor },
         grid: options.grid,
+        annotations: options.annotations,
       }, false, false);
       state.charts[key].updateSeries(series, false);
     }
@@ -1369,8 +1477,9 @@
     const w30Start = nowS - 1800;
     const w24Start = Math.max(Number(tl.window_24h_start_ts || nowS - 86400), dataStartS);
 
-    const gate30 = intervalsToSteps(tl.gate_intervals_24h, w30Start, nowS);
-    const gate24 = intervalsToSteps(tl.gate_intervals_24h, w24Start, nowS);
+    const activeWins = tl.gate_active_windows || null;
+    const gate30 = intervalsToSteps(tl.gate_intervals_24h, w30Start, nowS, activeWins);
+    const gate24 = intervalsToSteps(tl.gate_intervals_24h, w24Start, nowS, activeWins);
 
     upsertChart(
       "gate30",
@@ -1522,7 +1631,9 @@
     updateGraphBChrome(d, bounds);
 
     const gateIntervals = tl.gate_intervals_history || tl.gate_intervals_24h || [];
-    const gateWin = intervalsToSteps(gateIntervals, viewStartS, viewEndS);
+    const activeWins = tl.gate_active_windows || null;
+    const interregnumWins = tl.interregnum_windows || [];
+    const gateWin = intervalsToSteps(gateIntervals, viewStartS, viewEndS, activeWins);
     const inbB = clipStepsWindow(tl.inbound_steps_history || tl.inbound_steps_2h || [], viewStartS, viewEndS, +1);
     const outB = clipStepsWindow(tl.outbound_steps_history || tl.outbound_steps_2h || [], viewStartS, viewEndS, -1);
     const arrivals = state.allArrivals.filter((a) => Number(a.ts) >= viewStartS && Number(a.ts) <= viewEndS);
@@ -1603,6 +1714,20 @@
             strokeDashArray: 4,
           },
         ],
+        xaxis: interregnumWins
+          .filter(([s, e]) => Number(e) > viewStartS && Number(s) < viewEndS)
+          .map(([s, e, eid]) => ({
+            x: Math.max(viewStartS, Number(s)) * 1000,
+            x2: Math.min(viewEndS, Number(e)) * 1000,
+            fillColor: "rgba(255, 179, 0, 0.12)",
+            borderColor: "rgba(255, 179, 0, 0.55)",
+            opacity: 0.25,
+            label: {
+              text: `${eid || "interregnum"} (gate sensor offline)`,
+              borderColor: "rgba(255, 179, 0, 0.55)",
+              style: { color: "#11161d", background: "#ffb300", fontSize: "10px", fontWeight: 700 },
+            },
+          })),
       },
       dataLabels: {
         enabled: true,
@@ -1644,7 +1769,13 @@
           let html = `<div style="padding:8px 10px;background:rgba(16,21,29,0.96);color:#f5f7fa;border:1px solid rgba(255,255,255,0.18);border-radius:8px;font-size:12px;max-width:290px;">`;
           html += `<div style="font-weight:700;margin-bottom:4px;opacity:0.9;">${hdr}</div>`;
           if (seriesIndex !== 3) {
-            if (gVal != null) html += `<div><span style="color:#e53935;">●</span> Gate closed: <b>${Math.round(gVal)}</b></div>`;
+            if (gVal === null || gVal === undefined) {
+              const xSec = xMs / 1000;
+              const hitIr = interregnumWins.find(([s, e]) => xSec >= Number(s) && xSec <= Number(e));
+              html += `<div><span style="color:#ffb300;">●</span> Gate closed: <b>sensor offline${hitIr && hitIr[2] ? ` (${escapeHtml(hitIr[2])})` : ""}</b></div>`;
+            } else {
+              html += `<div><span style="color:#e53935;">●</span> Gate closed: <b>${Math.round(gVal)}</b></div>`;
+            }
             if (iVal != null) html += `<div><span style="color:#2ecc71;">●</span> Inbound: <b>${Math.round(iVal)}</b></div>`;
             if (oVal != null) html += `<div><span style="color:#2196f3;">●</span> Outbound: <b>${Math.round(oVal)}</b></div>`;
           }
@@ -1681,6 +1812,7 @@
     const d = state.data;
     if (!d) return;
     state.closures = unpackClosures(d);
+    syncPeriodEpochOptions(d);
     renderGateHero(d);
     renderKpis(d);
     renderWeekSelector(d);

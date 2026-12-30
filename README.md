@@ -1,12 +1,13 @@
 # Anderson St Level Crossing — Public Dashboard
 
-- **Version:** 1.8
-- **Last Updated:** 2026-12-30
+- **Version:** 1.9
+- **Last Updated:** 2026-12-31
 
 ## Version History
 
 | Version | Date | Changes |
 | :--- | :--- | :--- |
+| 1.9 | 2026-12-31 | Added dataset epoch & interregnum support (`epoch1` / `interregnum1`): dynamic `Epoch 1` selector option in `Period`, `SENSOR OFFLINE` hero/pill status during interregnums (camera & GTFS-R feed stay live), interregnum notice banner, shaded `interregnum1` band + `null` gaps in the red gate-closed timeline trace so unmonitored periods never render as fake `0 = open`. |
 | 1.8 | 2026-12-30 | Added full-width 12-bar **Down-Time Histogram by Closure Duration** card (`<30s`, `30-60s`, `1-2m`…`9-10m`, `>10m`) right below the boom gate mimic & Gate Data hero row, following the top `Period` selector with `% of Down-Time` on the vertical axis and WCAG 1.4.13 hoverable/Escape-dismissible tooltips. |
 | 1.7 | 2026-12-29 | Renamed `Today's Gate Efficiency` to `Today's Gate Data`, added auto-hiding partial-day cutoff notice (visible only when `data_start_ts > today 00:00 Melbourne`), added **Shortest closure** and **Median closure** tiles & table rows, added interactive **Period selector** (`Today`, `Last 24h`, `Last 7d`, `Last 30d`, `All available`, `Custom period…` with Melbourne `datetime-local` inputs) backed by 95-day compact `closures_rows` in `public_publisher.py`, and added Home-LAN `Live camera view` link (`http://homeassistant.local:8123/lovelace-trains/trains`). |
 | 1.6 | 2026-12-29 | Made `Boom gate state vs trains as detected by camera` full-bleed across the viewport, defaulted to a 60-minute (`now() - 60m`) window, added horizontal scrolling (accessible range slider, chart drag-to-pan, horizontal/`Shift+wheel`), quick-jump buttons (`−1 week`, `−24 hrs`, `−1 hr`, `+1 hr`, `+24 hrs`, `Live`), day/date/time formatting across range label/axis/tooltips/dialog, and compact 7-day + 1 h history backed by `public_publisher.py` back to `boom1` field start (`2026-12-28 12:00 AEDT`). |
