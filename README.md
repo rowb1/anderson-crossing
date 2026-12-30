@@ -1,12 +1,13 @@
 # Anderson St Level Crossing — Public Dashboard
 
-- **Version:** 1.7
-- **Last Updated:** 2026-12-29
+- **Version:** 1.8
+- **Last Updated:** 2026-12-30
 
 ## Version History
 
 | Version | Date | Changes |
 | :--- | :--- | :--- |
+| 1.8 | 2026-12-30 | Added full-width 12-bar **Down-Time Histogram by Closure Duration** card (`<30s`, `30-60s`, `1-2m`…`9-10m`, `>10m`) right below the boom gate mimic & Gate Data hero row, following the top `Period` selector with `% of Down-Time` on the vertical axis and WCAG 1.4.13 hoverable/Escape-dismissible tooltips. |
 | 1.7 | 2026-12-29 | Renamed `Today's Gate Efficiency` to `Today's Gate Data`, added auto-hiding partial-day cutoff notice (visible only when `data_start_ts > today 00:00 Melbourne`), added **Shortest closure** and **Median closure** tiles & table rows, added interactive **Period selector** (`Today`, `Last 24h`, `Last 7d`, `Last 30d`, `All available`, `Custom period…` with Melbourne `datetime-local` inputs) backed by 95-day compact `closures_rows` in `public_publisher.py`, and added Home-LAN `Live camera view` link (`http://homeassistant.local:8123/lovelace-trains/trains`). |
 | 1.6 | 2026-12-29 | Made `Boom gate state vs trains as detected by camera` full-bleed across the viewport, defaulted to a 60-minute (`now() - 60m`) window, added horizontal scrolling (accessible range slider, chart drag-to-pan, horizontal/`Shift+wheel`), quick-jump buttons (`−1 week`, `−24 hrs`, `−1 hr`, `+1 hr`, `+24 hrs`, `Live`), day/date/time formatting across range label/axis/tooltips/dialog, and compact 7-day + 1 h history backed by `public_publisher.py` back to `boom1` field start (`2026-12-28 12:00 AEDT`). |
 | 1.5 | 2026-12-29 | Removed Graph A, renamed Graph B to `Boom gate state vs trains as detected by camera`, and added `-2.5` amber GTFS-R Yarraville Station arrival dots with Train ID labels, hover tooltips, and a light-dismiss click pop-up dialog (`<dialog closedby="any">`). |
@@ -30,6 +31,7 @@ Read-only public status and analytics webpage for the **Anderson St Level Crossi
 3. No battery telemetry, LoRa RSSI/SNR, camera streams, internal IP addresses, hostnames, trip/set IDs, or discrepancy debug logs are published.
 4. This static site fetches the Gist JSON using GitHub's ETag (`If-None-Match`) caching (falling back to the raw Gist URL if rate-limited) and renders:
    - Live animated 90° boom-gate SVG and ticking state duration counter
+   - Full-width 12-bar Down-Time Histogram by Closure Duration (`<30s` to `>600s` / `10 min`, `% of Down-Time`, synced with the top `Period` selector)
    - Today's closure and gate-efficiency KPIs
    - ISO week selector with Down-Time Totals table and three weekly bar charts
    - Stepped ApexCharts timelines (30 min & 24 h gate state, plus a full-width 60-minute scrollable `Boom gate state vs trains as detected by camera` timeline with `−1 week` / `−24 hrs` / `−1 hr` / `Live` jumps, day/date/time labels, and historical `boom1` + GTFS-R feed data back to `2026-12-28 12:00 AEDT`)

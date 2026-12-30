@@ -467,6 +467,130 @@
     return { inWin, done, minC, maxC, medS };
   }
 
+  const HIST_BIN_SPECS = [
+    { label: "<30s", rangeLabel: "< 30s (0–30s)", lo: 0, hi: 30 },
+    { label: "30-60s", rangeLabel: "30–60s (0:30–1:00)", lo: 30, hi: 60 },
+    { label: "1-2m", rangeLabel: "1–2 min (60–120s)", lo: 60, hi: 120 },
+    { label: "2-3m", rangeLabel: "2–3 min (120–180s)", lo: 120, hi: 180 },
+    { label: "3-4m", rangeLabel: "3–4 min (180–240s)", lo: 180, hi: 240 },
+    { label: "4-5m", rangeLabel: "4–5 min (240–300s)", lo: 240, hi: 300 },
+    { label: "5-6m", rangeLabel: "5–6 min (300–360s)", lo: 300, hi: 360 },
+    { label: "6-7m", rangeLabel: "6–7 min (360–420s)", lo: 360, hi: 420 },
+    { label: "7-8m", rangeLabel: "7–8 min (420–480s)", lo: 420, hi: 480 },
+    { label: "8-9m", rangeLabel: "8–9 min (480–540s)", lo: 480, hi: 540 },
+    { label: "9-10m", rangeLabel: "9–10 min (540–600s)", lo: 540, hi: 600 },
+    { label: ">10m", rangeLabel: "> 10 min (>600s)", lo: 600, hi: null },
+  ];
+
+  function computeClosureHistBins(closures, pStartS, endBound) {
+    let allTimeMaxS = 0;
+    const binDownS = new Array(HIST_BIN_SPECS.length).fill(0);
+    const binClosures = new Array(HIST_BIN_SPECS.length).fill(0);
+    for (const c of closures || []) {
+      const durS = Number(c.tu) - Number(c.td);
+      if (durS <= 0) continue;
+      if (durS > allTimeMaxS) allTimeMaxS = durS;
+      if (c.td >= pStartS && c.td < endBound) {
+        let idx = 11;
+        if (durS < 30) idx = 0;
+        else if (durS < 60) idx = 1;
+        else if (durS < 600) idx = Math.min(10, 2 + Math.floor((durS - 60) / 60));
+        else if (durS === 600) idx = 10;
+        binDownS[idx] += durS;
+        binClosures[idx] += 1;
+      }
+    }
+    const totalDownS = binDownS.reduce((a, b) => a + b, 0);
+    const totalClosures = binClosures.reduce((a, b) => a + b, 0);
+    const bins = HIST_BIN_SPECS.map((spec, i) => ({
+      ...spec,
+      downS: binDownS[i],
+      downMin: binDownS[i] / 60,
+      pctTime: totalDownS > 0 ? (binDownS[i] / totalDownS) * 100 : 0,
+      closures: binClosures[i],
+      pctClosures: totalClosures > 0 ? (binClosures[i] / totalClosures) * 100 : 0,
+    }));
+    return { allTimeMaxS, totalDownS, totalClosures, bins };
+  }
+
+  function renderHeroHistogram(closures, pStartS, endBound, periodTag) {
+    const host = document.getElementById("chart-hero-histogram");
+    const meta = document.getElementById("hero-histogram-meta");
+    if (!host) return;
+    clear(host);
+
+    const { allTimeMaxS, totalDownS, totalClosures, bins } = computeClosureHistBins(closures, pStartS, endBound);
+    if (meta) {
+      const noun = totalClosures === 1 ? "closure" : "closures";
+      const maxPart = allTimeMaxS > 0 ? ` · max to date ${fmtMmSs(allTimeMaxS)}` : "";
+      meta.textContent = `${periodTag} · ${totalClosures} ${noun} (${(totalDownS / 60).toFixed(1)} min down)${maxPart}`;
+    }
+
+    let maxPct = 0;
+    for (const b of bins) {
+      if (b.pctTime > maxPct) maxPct = b.pctTime;
+    }
+    const yMax = maxPct <= 0 ? 20 : Math.min(100, Math.max(5, Math.ceil((maxPct * 1.18) / 4 / 5) * 5) * 4);
+    const H = 165;
+
+    const plot = el("div", { class: "bar-plot", style: `height:${H}px` });
+    for (const i of [4, 3, 2, 1, 0]) {
+      const val = Math.round((yMax * i) / 4);
+      const pct = ((4 - i) / 4) * 100;
+      plot.appendChild(el("div", {
+        class: `bar-gridline${i === 0 ? " is-zero" : ""}`,
+        style: `top:${pct}%`,
+      }, [el("span", { class: "bar-gridlabel", text: `${val}%` })]));
+    }
+
+    const cols = el("div", { class: "bar-cols", style: `height:${H + 38}px` });
+    bins.forEach((b, idx) => {
+      const posClass = idx <= 1 ? "pos-left" : (idx >= bins.length - 2 ? "pos-right" : "pos-mid");
+      const hPx = b.pctTime > 0 ? Math.max(3, Math.round((b.pctTime / yMax) * H)) : 0;
+      const barLbl = b.pctTime >= 10 ? `${Math.round(b.pctTime)}%` : `${b.pctTime.toFixed(1)}%`;
+
+      const tip = el("div", { class: `bgw-tip ${posClass}` }, [
+        el("div", { class: "bgw-tip-title", text: b.rangeLabel }),
+        el("div", { class: "bgw-tip-row" }, [
+          "Down-time share:",
+          el("b", { text: `${b.pctTime.toFixed(1)}%` }),
+        ]),
+        el("div", { class: "bgw-tip-row" }, [
+          "Total down:",
+          el("b", { text: `${b.downMin.toFixed(1)} min` }),
+        ]),
+        el("div", { class: "bgw-tip-row" }, [
+          "Closures in bin:",
+          el("b", { text: `${b.closures} (${b.pctClosures.toFixed(1)}%)` }),
+        ]),
+      ]);
+
+      const group = el("div", { class: "bgw-group", style: `height:${H}px` }, [
+        el("div", { class: "bgw-bar-wrap", style: `height:${H}px` }, [
+          (b.pctTime > 0 || b.closures > 0) ? el("div", { class: "bgw-bar-val", text: barLbl }) : null,
+          el("div", { class: "bgw-bar hist-bar", style: `height:${hPx}px` }),
+        ]),
+      ]);
+
+      cols.appendChild(el("div", {
+        class: "bgw-col",
+        tabindex: "0",
+        role: "group",
+        "aria-label": `${b.rangeLabel}: ${b.pctTime.toFixed(1)}% of down-time, ${b.downMin.toFixed(1)} minutes across ${b.closures} ${b.closures === 1 ? "closure" : "closures"}`,
+      }, [
+        tip,
+        group,
+        el("div", { class: "bgw-day" }, [
+          el("div", { class: "hist-bin-label", text: b.label }),
+          el("div", { class: "hist-bin-count", text: `${b.closures}×` }),
+        ]),
+      ]));
+    });
+
+    plot.appendChild(cols);
+    host.appendChild(plot);
+  }
+
   function renderKpis(d) {
     const e = d.efficiency_today || {};
     const td = d.today || {};
@@ -695,6 +819,16 @@
     const post = Number(e.nominal_post_clear_s ?? 5);
     document.getElementById("benchmark-note").textContent =
       `Nominal safe minimum = road-crossing occupancy + ${pre} s pre-warning + ${post} s post-clearance lift.`;
+
+    const periodTagMap = {
+      today: "Today",
+      "24h": "Last 24h",
+      "7d": "Last 7d",
+      "30d": "Last 30d",
+      all: "All available",
+      custom: "Custom period",
+    };
+    renderHeroHistogram(cls, pStartS, endBound, periodTagMap[period] || "Today");
   }
 
   function renderWeekSelector(d) {
@@ -1654,7 +1788,20 @@
 
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && Date.now() - state.lastFetchMs > 25_000) {
-        fetchFeed(false);
+        const histCard = document.querySelector(".hero-histogram-card");
+    if (histCard) {
+      histCard.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") histCard.classList.add("is-tip-dismissed");
+      });
+      histCard.addEventListener("pointermove", () => {
+        histCard.classList.remove("is-tip-dismissed");
+      });
+      histCard.addEventListener("focusin", () => {
+        histCard.classList.remove("is-tip-dismissed");
+      });
+    }
+
+    fetchFeed(false);
       }
     });
 
@@ -1759,6 +1906,19 @@
         const shiftS = (deltaPx / plotW) * GRAPH_SPAN_S * 0.8;
         setGraphEnd(getGraphBBounds(state.data).viewEndS + shiftS);
       }, { passive: false });
+    }
+
+    const histCard = document.querySelector(".hero-histogram-card");
+    if (histCard) {
+      histCard.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") histCard.classList.add("is-tip-dismissed");
+      });
+      histCard.addEventListener("pointermove", () => {
+        histCard.classList.remove("is-tip-dismissed");
+      });
+      histCard.addEventListener("focusin", () => {
+        histCard.classList.remove("is-tip-dismissed");
+      });
     }
 
     fetchFeed(false);

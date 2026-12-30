@@ -39,6 +39,7 @@
   --accent-inbound: #2ecc71;
   --accent-outbound: #2196f3;
   --accent-longest: #8e24aa;
+  --accent-histogram: #26a69a;
 
   --scrollbar-track: var(--bg);
   --scrollbar-thumb: var(--muted);
@@ -840,6 +841,117 @@ body {
   display: flex;
   justify-content: space-between;
   gap: 12px;
+}
+
+/* Hero 12-bar closure duration histogram */
+.hero-histogram-card {
+  grid-column: 1 / -1;
+}
+
+.hist-card-head {
+  margin-bottom: 4px;
+}
+
+.hist-y-unit {
+  font-size: 0.72rem;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
+.hero-histogram-host {
+  container-type: inline-size;
+  padding-left: 40px;
+  padding-top: 14px;
+  padding-bottom: 38px;
+}
+
+.hero-histogram-host .bgw-col {
+  padding-inline: 2px;
+}
+
+.hero-histogram-host .bgw-group {
+  max-width: none;
+  width: 100%;
+}
+
+.hero-histogram-host .bgw-bar-wrap {
+  width: 100%;
+}
+
+.hist-bar {
+  background: var(--accent-histogram);
+}
+
+.hist-bin-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.hist-bin-count {
+  font-size: 0.66rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.hist-x-caption {
+  margin: 2px 0 0;
+  text-align: center;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.hist-tip-muted {
+  color: var(--tooltip-fg);
+  opacity: 0.8;
+  margin-top: 3px;
+  padding-top: 3px;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+/* WCAG 1.4.13: hoverable bridge + Escape dismissal for histogram tooltips */
+.hero-histogram-card .bgw-tip {
+  pointer-events: auto;
+}
+
+.hero-histogram-card .bgw-tip::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 100%;
+  height: 8px;
+}
+
+.hero-histogram-card.is-tip-dismissed .bgw-col:where(:hover, :focus-within) .bgw-tip {
+  display: none;
+}
+
+@container (width < 520px) {
+  .hero-histogram-host {
+    padding-left: 34px;
+    padding-bottom: 46px;
+  }
+
+  .hero-histogram-host .bgw-col {
+    padding-inline: 1px;
+  }
+
+  .hero-histogram-host .bgw-bar-val {
+    font-size: 0.54rem;
+  }
+
+  .hist-bin-label {
+    font-size: 0.58rem;
+    transform: rotate(-32deg);
+    transform-origin: top center;
+    margin-top: 3px;
+  }
+
+  .hist-bin-count {
+    font-size: 0.56rem;
+    margin-top: 6px;
+  }
 }
 
 /* ApexCharts timeline cards */
