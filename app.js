@@ -564,17 +564,31 @@
     return { allTimeMaxS, totalDownS, totalClosures, bins };
   }
 
-  function renderHeroHistogram(closures, pStartS, endBound, periodTag) {
+  function formatEpochDateTimeRange(startS, endS, isOpen = false) {
+    const tzPart = (fmtTimeTz.formatToParts(new Date(Number(endS) * 1000)).find((p) => p.type === "timeZoneName") || {}).value || "AEDT";
+    const sStr = fmtFullDateTime.format(new Date(Number(startS) * 1000));
+    const eStr = isOpen ? "live" : fmtFullDateTime.format(new Date(Number(endS) * 1000));
+    return {
+      short: isOpen ? `${sStr} ${tzPart} – live` : `${sStr} – ${eStr} ${tzPart}`,
+      full: isOpen ? `${sStr} ${tzPart} – live` : `${sStr} ${tzPart} – ${eStr} ${tzPart}`,
+    };
+  }
+
+  function renderHeroHistogram(closures, pStartS, endBound, metaText, captionText) {
     const host = document.getElementById("chart-hero-histogram");
     const meta = document.getElementById("hero-histogram-meta");
+    const caption = document.getElementById("hero-histogram-caption");
     if (!host) return;
     clear(host);
 
     const { allTimeMaxS, totalDownS, totalClosures, bins } = computeClosureHistBins(closures, pStartS, endBound);
     if (meta) {
       const noun = totalClosures === 1 ? "closure" : "closures";
-      const maxPart = allTimeMaxS > 0 ? ` · max to date ${fmtMmSs(allTimeMaxS)}` : "";
-      meta.textContent = `${periodTag} · ${totalClosures} ${noun} (${(totalDownS / 60).toFixed(1)} min down)${maxPart}`;
+      const maxPart = allTimeMaxS > 0 ? ` · max ${fmtMmSs(allTimeMaxS)}` : "";
+      meta.textContent = `${metaText} · ${totalClosures} ${noun} (${(totalDownS / 60).toFixed(1)} min down)${maxPart}`;
+    }
+    if (caption && captionText) {
+      caption.textContent = captionText;
     }
 
     let maxPct = 0;
@@ -896,15 +910,34 @@
     document.getElementById("benchmark-note").textContent =
       `Nominal safe minimum = road-crossing occupancy + ${pre} s pre-warning + ${post} s post-clearance lift.`;
 
-    const periodTagMap = {
-      today: "Today",
-      "24h": "Last 24h",
-      "7d": "Last 7d",
-      "30d": "Last 30d",
-      all: "All battery epochs",
-      custom: "Custom period",
-    };
-    renderHeroHistogram(cls, pStartS, endBound, epObj ? (epObj.label || epObj.epoch_id) : (periodTagMap[period] || "Today"));
+    const ep1 = (d.epochs || []).find((ep) => ep && ep.epoch_id === "epoch1")
+      || (d.epochs || []).find((ep) => ep && ep.gate_active)
+      || null;
+    if (ep1) {
+      const hStart = Number(ep1.start_ts);
+      const hOpen = ep1.end_ts === null || ep1.end_ts === undefined;
+      const hEnd = hOpen ? nowS : Number(ep1.end_ts);
+      const ep1Closures = (state.closures || []).filter((c) => (
+        c.epochId ? c.epochId === ep1.epoch_id : (c.td >= hStart && c.td <= hEnd)
+      ));
+      const dtRange = formatEpochDateTimeRange(hStart, hEnd, hOpen);
+      renderHeroHistogram(
+        ep1Closures,
+        hStart,
+        hEnd + 1,
+        `Whole of ${ep1.epoch_id} (${dtRange.short})`,
+        `Closure Duration (<30s to >600s / 10 min) — Data from the whole of ${ep1.epoch_id} (${dtRange.full})`
+      );
+    } else {
+      const dtRange = formatEpochDateTimeRange(dataStartS, nowS, false);
+      renderHeroHistogram(
+        state.closures || [],
+        dataStartS,
+        nowS + 1,
+        `All data (${dtRange.short})`,
+        `Closure Duration (<30s to >600s / 10 min) — Data from ${dtRange.full}`
+      );
+    }
   }
 
   function renderWeekSelector(d) {

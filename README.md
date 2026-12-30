@@ -1,12 +1,13 @@
 # Anderson St Level Crossing — Public Dashboard
 
-- **Version:** 1.9
+- **Version:** 1.10
 - **Last Updated:** 2026-12-31
 
 ## Version History
 
 | Version | Date | Changes |
 | :--- | :--- | :--- |
+| 1.10 | 2026-12-31 | Pinned the hero **Down-Time Histogram by Closure Duration** card to always show data from the **whole of `epoch1`**, with explicit start/end Melbourne date & time in both the header metadata and bottom caption. |
 | 1.9 | 2026-12-31 | Added dataset epoch & interregnum support (`epoch1` / `interregnum1`): dynamic `Epoch 1` selector option in `Period`, `SENSOR OFFLINE` hero/pill status during interregnums (camera & GTFS-R feed stay live), interregnum notice banner, shaded `interregnum1` band + `null` gaps in the red gate-closed timeline trace so unmonitored periods never render as fake `0 = open`. |
 | 1.8 | 2026-12-30 | Added full-width 12-bar **Down-Time Histogram by Closure Duration** card (`<30s`, `30-60s`, `1-2m`…`9-10m`, `>10m`) right below the boom gate mimic & Gate Data hero row, following the top `Period` selector with `% of Down-Time` on the vertical axis and WCAG 1.4.13 hoverable/Escape-dismissible tooltips. |
 | 1.7 | 2026-12-29 | Renamed `Today's Gate Efficiency` to `Today's Gate Data`, added auto-hiding partial-day cutoff notice (visible only when `data_start_ts > today 00:00 Melbourne`), added **Shortest closure** and **Median closure** tiles & table rows, added interactive **Period selector** (`Today`, `Last 24h`, `Last 7d`, `Last 30d`, `All available`, `Custom period…` with Melbourne `datetime-local` inputs) backed by 95-day compact `closures_rows` in `public_publisher.py`, and added Home-LAN `Live camera view` link (`http://homeassistant.local:8123/lovelace-trains/trains`). |
