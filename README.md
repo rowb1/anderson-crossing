@@ -1,12 +1,13 @@
 # Anderson St Level Crossing — Public Dashboard
 
-- **Version:** 1.10
+- **Version:** 1.11
 - **Last Updated:** 2026-12-31
 
 ## Version History
 
 | Version | Date | Changes |
 | :--- | :--- | :--- |
+| 1.11 | 2026-12-31 | Added live **GTFS-R feed status pill & conditional outage banner** next to `Boom gate state vs trains as detected by camera` (backed by `gtfs_realtime` in `public_publisher.py` / `collector.py`), plus an inline SVG **How to interpret the graph shapes** guide showing `0` baseline, `±1` train in camera view, and `±2` train stopped at platform. |
 | 1.10 | 2026-12-31 | Pinned the hero **Down-Time Histogram by Closure Duration** card to always show data from the **whole of `epoch1`**, with explicit start/end Melbourne date & time in both the header metadata and bottom caption. |
 | 1.9 | 2026-12-31 | Added dataset epoch & interregnum support (`epoch1` / `interregnum1`): dynamic `Epoch 1` selector option in `Period`, `SENSOR OFFLINE` hero/pill status during interregnums (camera & GTFS-R feed stay live), interregnum notice banner, shaded `interregnum1` band + `null` gaps in the red gate-closed timeline trace so unmonitored periods never render as fake `0 = open`. |
 | 1.8 | 2026-12-30 | Added full-width 12-bar **Down-Time Histogram by Closure Duration** card (`<30s`, `30-60s`, `1-2m`…`9-10m`, `>10m`) right below the boom gate mimic & Gate Data hero row, following the top `Period` selector with `% of Down-Time` on the vertical axis and WCAG 1.4.13 hoverable/Escape-dismissible tooltips. |

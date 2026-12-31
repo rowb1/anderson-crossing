@@ -312,7 +312,12 @@
 
     const staleBanner = document.getElementById("stale-banner");
     const isStale = ageS > STALE_S || Boolean(d.gate && d.gate.stale);
+    const wasStale = Boolean(state.lastSnapshotStale);
+    state.lastSnapshotStale = isStale;
     staleBanner.hidden = !isStale;
+    if (wasStale !== isStale) {
+      renderGtfsrStatus(d);
+    }
 
     const pill = document.getElementById("status-pill");
     const isInterregnum = Boolean(d.gate && (d.gate.state === "interregnum" || d.gate.gate_active === false));
@@ -1502,6 +1507,106 @@
     if (!dlg.open) dlg.showModal();
   }
 
+  function deriveFallbackGtfsrStatus(d) {
+    const tl = (d && d.timelines) || {};
+    const nowS = Number(tl.now_ts || (d && d.generated_ts) || Math.floor(Date.now() / 1000));
+    let lastArrTs = null;
+    if (state.allArrivals && state.allArrivals.length) {
+      lastArrTs = Number(state.allArrivals[state.allArrivals.length - 1].ts);
+    }
+    const melbHour = getMelbParts(nowS).hour;
+    let status = "no_line_vehicles";
+    if (lastArrTs !== null && (nowS - lastArrTs) <= 2700) {
+      status = "live";
+    } else if (melbHour >= 1 && melbHour < 5) {
+      status = "overnight";
+    } else {
+      status = "outage";
+    }
+    return {
+      status,
+      poll_ok: null,
+      poll_ts: null,
+      feed_header_ts: null,
+      metro_vehicles: null,
+      line_vehicles: null,
+      last_position_ts: lastArrTs,
+      last_arrival_ts: lastArrTs,
+    };
+  }
+
+  function renderGtfsrStatus(d) {
+    const pill = document.getElementById("gtfsr-status-pill");
+    const note = document.getElementById("gtfsr-status-note");
+    if (!pill || !d) return;
+
+    const nowS = Math.floor(Date.now() / 1000);
+    const snapAgeS = Math.max(0, nowS - Number(d.generated_ts || nowS));
+    if (snapAgeS > STALE_S) {
+      pill.className = "pill pill-stale";
+      pill.textContent = "⚠ GTFS-R feed: Snapshot stale";
+      if (note) note.hidden = true;
+      return;
+    }
+
+    const gr = d.gtfs_realtime || deriveFallbackGtfsrStatus(d);
+    const lastArrTxt = gr.last_arrival_ts
+      ? fmtAxisDayHm.format(new Date(Number(gr.last_arrival_ts) * 1000))
+      : "none recorded";
+    const hdrTsNum = gr.feed_header_ts ? Number(gr.feed_header_ts) : 0;
+    const hdrTxt = hdrTsNum ? fmtAxisDayHm.format(new Date(hdrTsNum * 1000)) : null;
+    const refNowS = Number(d.generated_ts || nowS);
+
+    let pillCls = "pill pill-loading";
+    let pillTxt = "GTFS-R feed: Unknown";
+    let noteCls = "";
+    let noteMsg = "";
+
+    if (gr.status === "live") {
+      const cnt = gr.line_vehicles !== null && gr.line_vehicles !== undefined && Number.isFinite(Number(gr.line_vehicles))
+        ? Number(gr.line_vehicles)
+        : null;
+      pillCls = "pill pill-live";
+      pillTxt = cnt !== null
+        ? `● GTFS-R feed: Live · ${cnt} WER/WIL ${cnt === 1 ? "train" : "trains"}`
+        : "● GTFS-R feed: Live";
+    } else if (gr.status === "overnight") {
+      pillCls = "pill pill-loading";
+      pillTxt = "○ GTFS-R feed: Overnight (0 active trains)";
+    } else if (gr.status === "outage") {
+      pillCls = "pill pill-interregnum";
+      pillTxt = "⚠ GTFS-R feed: Outage";
+      noteCls = "gtfsr-status-note is-warn";
+      if (hdrTxt && (refNowS - hdrTsNum) > 600) {
+        noteMsg = `GTFS-R feed status: Transport Victoria’s Metro vehicle-positions feed has not updated since ${hdrTxt} (0 Werribee/Williamstown trains reported; last Yarraville GTFS-R arrival ${lastArrTxt}). Amber arrival dots (−2.5) are unavailable during this upstream outage; camera train detection remains live.`;
+      } else {
+        noteMsg = `GTFS-R feed status: Transport Victoria’s Metro vehicle-positions feed is currently reporting 0 Werribee/Williamstown trains (last Yarraville GTFS-R arrival ${lastArrTxt}). Amber arrival dots (−2.5) will resume automatically when the upstream feed recovers; camera train detection remains live.`;
+      }
+    } else if (gr.status === "no_line_vehicles") {
+      pillCls = "pill pill-interregnum";
+      pillTxt = "⚠ GTFS-R feed: 0 WER/WIL trains";
+      noteCls = "gtfsr-status-note is-warn";
+      noteMsg = `GTFS-R feed status: Transport Victoria’s feed is online, but 0 Werribee/Williamstown trains are currently reported (last Yarraville GTFS-R arrival ${lastArrTxt}).`;
+    } else {
+      pillCls = "pill pill-closed";
+      pillTxt = "✕ GTFS-R feed: Unreachable";
+      noteCls = "gtfsr-status-note is-error";
+      noteMsg = `GTFS-R feed status: Transport Victoria’s GTFS-R API is currently unreachable from the collector (last Yarraville GTFS-R arrival ${lastArrTxt}). Amber arrival dots may be missing until connectivity recovers.`;
+    }
+
+    pill.className = pillCls;
+    pill.textContent = pillTxt;
+    if (note) {
+      if (noteMsg) {
+        note.className = noteCls;
+        if (note.textContent !== noteMsg) note.textContent = noteMsg;
+        note.hidden = false;
+      } else {
+        note.hidden = true;
+      }
+    }
+  }
+
   function renderTimelines(d) {
     const tl = d.timelines || {};
     const nowS = Number(tl.now_ts || d.generated_ts);
@@ -1537,6 +1642,7 @@
     state.allArrivals = unpackAllArrivals(tl);
     state.nowS = nowS;
     state.histStartS = Number(tl.history_start_ts || dataStartS);
+    renderGtfsrStatus(d);
     renderGraphB();
   }
 
@@ -1581,7 +1687,7 @@
 
     const covNote = document.getElementById("timeline-coverage-note");
     if (covNote) {
-      const baseText = "Amber dots (−2.5) = GTFS-R Yarraville arrivals (click dot or ID for details) · Drag chart or slider below to scroll through history";
+      const baseText = "Drag chart or slider below to scroll through 60-minute windows";
       if (tlogStart > 0 && viewStartS < tlogStart) {
         covNote.textContent = `${baseText} · Boom gate & GTFS-R history from ${fmtDayDateHm.format(new Date(dataStartS * 1000))}; camera train tracking begins ${fmtDayDateHm.format(new Date(tlogStart * 1000))}.`;
       } else {
@@ -1953,20 +2059,7 @@
 
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && Date.now() - state.lastFetchMs > 25_000) {
-        const histCard = document.querySelector(".hero-histogram-card");
-    if (histCard) {
-      histCard.addEventListener("keydown", (ev) => {
-        if (ev.key === "Escape") histCard.classList.add("is-tip-dismissed");
-      });
-      histCard.addEventListener("pointermove", () => {
-        histCard.classList.remove("is-tip-dismissed");
-      });
-      histCard.addEventListener("focusin", () => {
-        histCard.classList.remove("is-tip-dismissed");
-      });
-    }
-
-    fetchFeed(false);
+        fetchFeed(false);
       }
     });
 

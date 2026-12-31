@@ -286,7 +286,10 @@
         <article class="card chart-card card-full-bleed" aria-labelledby="graph-b-heading">
           <div class="card-head graph-b-head">
             <div>
-              <h3 id="graph-b-heading">Boom gate state vs trains as detected by camera</h3>
+              <div class="graph-b-title-row">
+                <h3 id="graph-b-heading">Boom gate state vs trains as detected by camera</h3>
+                <span id="gtfsr-status-pill" class="pill pill-loading">GTFS-R feed: Loading…</span>
+              </div>
               <p id="timeline-range-label" class="timeline-range-label tabular">Loading 60-minute window…</p>
             </div>
             <div class="timeline-toolbar" role="group" aria-label="Timeline navigation controls">
@@ -299,8 +302,49 @@
             </div>
           </div>
 
-          <div id="timeline-coverage-note" class="timeline-coverage-note meta-text">
-            Amber dots (−2.5) = GTFS-R Yarraville arrivals (click dot or ID for details) · Drag chart or slider below to scroll through history
+          <div id="gtfsr-status-note" class="gtfsr-status-note" hidden></div>
+
+          <div class="graph-shape-guide">
+            <div class="shape-key-svg-wrap">
+              <svg
+                class="shape-key-svg"
+                role="img"
+                aria-labelledby="shape-key-title"
+                viewBox="0 0 158 106"
+                width="158"
+                height="106"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <title id="shape-key-title">Stepped graph shape example: 0 baseline, ±1 train in camera view, ±2 train stopped at platform</title>
+                <line class="shape-key-grid" x1="6" y1="16" x2="92" y2="16"></line>
+                <line class="shape-key-grid" x1="6" y1="53" x2="92" y2="53"></line>
+                <line class="shape-key-grid" x1="6" y1="90" x2="92" y2="90"></line>
+                <line x1="28" y1="16" x2="64" y2="16" stroke="#2ecc71" stroke-width="2.5" stroke-linecap="butt"></line>
+                <path
+                  d="M 6 16 H 28 V 53 H 46 V 90 H 58 V 53 H 64 V 16 H 92"
+                  stroke="#2196f3"
+                  stroke-width="2.5"
+                  fill="none"
+                  stroke-linejoin="miter"
+                  stroke-linecap="butt"
+                ></path>
+                <text class="shape-key-lbl" x="98" y="20">0</text>
+                <text class="shape-key-lbl" x="98" y="57">±1 in view</text>
+                <text class="shape-key-lbl" x="98" y="94">±2 stopped</text>
+              </svg>
+            </div>
+            <div class="shape-key-body">
+              <div class="shape-key-heading">How to interpret the graph shapes</div>
+              <ul class="shape-key-list" role="list">
+                <li><strong>±1 step — Train in camera view (moving):</strong> Steps up to <strong class="txt-inbound">+1 (green, Inbound)</strong> or down to <strong class="txt-outbound">−1 (blue, Outbound)</strong> while a train is in view. Express / non-stop trains form a single flat step to ±1 and back to 0.</li>
+                <li><strong>±2 step — Train stopped at platform:</strong> Steps further to <strong class="txt-inbound">+2 (Platform 1)</strong> or <strong class="txt-outbound">−2 (Platform 2)</strong> while stationary, forming the two-tier stepped notch shown (<code>0 → ±1 → ±2 → ±1 → 0</code>).</li>
+                <li><strong>0 / +1 red shaded block — Boom gate:</strong> <strong>1</strong> = gate closed across Anderson St, <strong>0</strong> = open (shaded amber band = gate sensor offline).</li>
+                <li><strong>−2.5 amber dot + ID — GTFS-R arrival:</strong> Yarraville Station arrival from Transport Victoria’s GTFS-R feed (hover or click dot/ID for train details).</li>
+              </ul>
+              <div id="timeline-coverage-note" class="shape-key-meta meta-text">
+                Drag chart or slider below to scroll through 60-minute windows
+              </div>
+            </div>
           </div>
 
           <div id="chart-graph-b" class="apex-host apex-host-tall"></div>
